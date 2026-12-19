@@ -20,6 +20,9 @@ import io.floci.aws.services.iam.IamCloudTrailEvents;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
+import io.floci.aws.services.iam.IamPolicyEvaluator.PolicyLayer;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Refusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
@@ -175,6 +178,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private final Clock clock;
     private final ResourceInfo resourceInfo;
     private final Instance<S3Service> s3ServiceProvider;
+    /** The VPC endpoint a request is made through, or null for a filter that routes none. */
+    private final RequestEndpoints requestEndpoints;
     private final RequestOperationResolver operationResolver;
 
     @Inject
@@ -196,7 +201,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                 Instance<PassedRoleLookup> passedRoleLookups,
                                 Clock clock,
                                 @Context ResourceInfo resourceInfo,
-                                Instance<S3Service> s3ServiceProvider) {
+                                Instance<S3Service> s3ServiceProvider,
+                                RequestEndpoints requestEndpoints) {
         this.config = config;
         this.accountResolver = accountResolver;
         this.iamService = iamService;
@@ -216,6 +222,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this.clock = clock;
         this.resourceInfo = resourceInfo;
         this.s3ServiceProvider = s3ServiceProvider;
+        this.requestEndpoints = requestEndpoints;
         this.operationResolver =
                 new RequestOperationResolver(actionRegistry, queryServiceResolver, arnBuilder, catalog);
     }
@@ -242,7 +249,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 queryServiceResolver, arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, passedRoleLookups, clock, resourceInfo, null);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, passedRoleLookups, clock, resourceInfo,
+                null, null);
     }
 
     /** Package-private constructor for callers predating Query dispatch-aware enforcement. */
@@ -263,7 +271,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, null);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, null, null);
     }
 
     /** Package-private constructor for callers predating resourcePolicyProviders. */
@@ -283,7 +291,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, null, null, Clock.systemUTC(), null, null);
+                scpProvider, sessionAccountLookup, null, null, Clock.systemUTC(), null, null, null);
     }
 
     /** Package-private constructor for testing with S3Service. */
@@ -305,7 +313,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         this(config, accountResolver, iamService, evaluator, actionRegistry,
                 new AwsQueryServiceResolver(catalog), arnBuilder, requestContext,
                 conditionContextResolver, cloudTrailService, currentVertxRequest, catalog,
-                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null, s3ServiceProvider);
+                scpProvider, sessionAccountLookup, resourcePolicyProviders, null, Clock.systemUTC(), null,
+                s3ServiceProvider, null);
     }
 
     @Override
@@ -480,12 +489,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // authenticated caller.
                 return;
             }
-            // A bare 12-digit account-id key is floci's account-root principal: not a registered
-            // IAM identity (resolveCallerContext → null), but in AWS the account root is still
-            // bounded by SCPs. Enforce them when the account actually has an SCP ceiling.
-            if (scpLevels == null) {
-                return; // account root with no ceiling → nothing to enforce
-            }
             caller = CallerContext.accountRoot();
             accountRootPrincipal = true;
         }
@@ -495,6 +498,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
         List<String> resources = resolveResourceArns(credentialScope,
                 targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
+        // A bare 12-digit account-id key is floci's account-root principal: not a registered
+        // IAM identity (resolveCallerContext → null), but in AWS the account root is still
+        // bounded by SCPs. Enforce them when the account actually has an SCP ceiling, and the
+        // policy of a VPC endpoint the request was made through, which the AWS PrivateLink guide
+        // has control "which AWS principals can use the endpoint", the account root among them.
+        if (accountRootPrincipal && scpLevels == null && !throughEndpoint(action, resources, region)) {
+            return; // account root with no ceiling and no endpoint → nothing to enforce
+        }
 
         boolean restXml = servesRestXml(credentialScope);
         Optional<PresignedScope> presignedScope = iamService.presignedScope(akid);
@@ -1560,15 +1571,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // authorized as (StartAsyncInvoke names its model in its body, InvokeModel in its path).
                 conditionContextResolver.putRoutedKeys(resolvedOperation(ctx), resource, ctx, region, accountId,
                         effectiveContext);
-                IamConditionContextResolver.putConnectionKeys(effectiveContext, requestConnection());
+                // The keys are those of the connection the request's own action is routed on, which a role it passes
+                // is checked with too; the endpoint's policy decides only the actions of the endpoint's service.
+                RequestConnection connection = routed(requestConnection(), operationAction,
+                        regionCalled(operationAction, resource, region));
+                IamConditionContextResolver.putConnectionKeys(effectiveContext, connection, action);
+                RequestConnection checkedConnection = action.equals(operationAction)
+                        ? connection : routed(requestConnection(), action, regionCalled(action, resource, region));
                 ResourcePolicyDecision resourcePolicyDecision = ResourcePolicyProviders.withGrants(
                         resourcePolicyProviders, evaluator, IamPolicyEvaluator.withRequirement(
                                 evaluator.evaluateResourcePolicyFor(effectiveResourcePolicies, principal, action,
                                         resource, effectiveContext), effectiveResourcePolicies != null, resource),
                         principal, action, resource, effectiveContext,
                         ResourcePolicyRequirements.grantsAllowIn(action) ? arnBuilder.readJsonBody(ctx) : null);
-                DecisionRecord decided = evaluator.explain(
-                        caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext);
+                DecisionRecord decided = withEndpointPolicy(evaluator.explain(
+                        caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext),
+                        checkedConnection, principal, action, resource, effectiveContext);
                 if (decided.decision() == Decision.DENY) {
                     return new Denial(action, resource, resourceOwnerAccountId, decided);
                 }
@@ -1786,10 +1804,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 conditionContextResolver.withResourceContext(
                         requestConditions == null ? Map.of() : requestConditions, action, resource),
                 resource, region, null, ResourcePolicyProviders.ownerAccount(resourcePolicies, resource), action);
-        IamConditionContextResolver.putConnectionKeys(context, requestConnection());
-        return policyDocs.isEmpty() ? ResourcePolicyDecision.NEUTRAL
+        RequestConnection connection = routed(requestConnection(), action, regionCalled(action, resource, region));
+        IamConditionContextResolver.putConnectionKeys(context, connection, action);
+        ResourcePolicyDecision decided = policyDocs.isEmpty() ? ResourcePolicyDecision.NEUTRAL
                 : evaluator.evaluateResourcePolicyFor(policyDocs, RequestPrincipal.anonymous(), action, resource,
                         context);
+        Outcome endpoint = endpointRefusal(connection, RequestPrincipal.anonymous(), action, resource, context);
+        return decided == ResourcePolicyDecision.EXPLICIT_DENY || endpoint == null ? decided
+                : endpoint == Outcome.EXPLICIT_DENY ? ResourcePolicyDecision.EXPLICIT_DENY
+                : ResourcePolicyDecision.NEUTRAL;
     }
 
     /**
@@ -2127,7 +2150,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // no action maps the route. For both, S3 refuses an unknown key itself, under S3 auth
             // enforcement by verifying the signature and under IAM enforcement alone by asking
             // whether IAM holds the key.
-            Caller caller = callerOf(akid, accountId, now, accountRootChecked);
+            String region = requestContext.getRegion() == null
+                    ? config.defaultRegion() : requestContext.getRegion();
+            // The policy of a VPC endpoint the request was made through limits an account's root as well.
+            Caller caller = callerOf(akid, accountId, now,
+                    accountRootChecked || throughEndpoint(connection, action, regionCalled(action, resource, region)));
             if (caller == null) {
                 return Optional.empty();
             }
@@ -2144,8 +2171,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 conditionContext.putAll(requestConditions);
             }
 
-            String region = requestContext.getRegion() == null
-                    ? config.defaultRegion() : requestContext.getRegion();
             Decided decided = decideAs(caller, accountId, region, action, resource, conditionContext,
                     resourcePolicyDecision, resourceOwnerAccountId, connection);
             if (decided.decision() != Decision.DENY) {
@@ -2338,6 +2363,77 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * {@code connection}, made through the VPC endpoint the route of its client sends a request for {@code action}
+     * called in {@code region} through ({@link RequestEndpoints#route}); as it is for a filter that routes none.
+     */
+    private RequestConnection routed(RequestConnection connection, String action, String region) {
+        return requestEndpoints == null ? connection : requestEndpoints.route(connection, action, region);
+    }
+
+    /** Whether {@code connection}, routed for {@code action} called in {@code region}, is made through an endpoint. */
+    private boolean throughEndpoint(RequestConnection connection, String action, String region) {
+        RequestConnection routedConnection = routed(connection, action, region);
+        return routedConnection != null && routedConnection.endpoint() != null;
+    }
+
+    /**
+     * Whether the request being checked, for {@code action} on {@code resources}, signed for {@code region}, is made
+     * through an endpoint: on any resource, routed in the Region it is called in ({@link #regionCalled}).
+     */
+    private boolean throughEndpoint(String action, List<String> resources, String region) {
+        if (resources.isEmpty()) {
+            return throughEndpoint(requestConnection(), action, region);
+        }
+        return resources.stream()
+                .anyMatch(resource -> throughEndpoint(requestConnection(), action,
+                        regionCalled(action, resource, region)));
+    }
+
+    /**
+     * The Region a request for {@code action} on {@code resource}, signed for {@code region}, is called in, which its
+     * connection is routed in: the resource's own for a service that serves a resource only at its Region's endpoint
+     * ({@link IamGlobalConditionKeys#calledInResourceRegion}), as S3 routes it, so a URL presigned for another Region
+     * is made through the endpoint of its bucket's; {@code region} otherwise, and when the resource's is not known.
+     */
+    private String regionCalled(String action, String resource, String region) {
+        String namespace = IamAuthorizedActions.namespaceOf(action.split(":", 2)[0]);
+        if (resource == null || !IamGlobalConditionKeys.calledInResourceRegion(namespace)) {
+            return region;
+        }
+        String resourceRegion = ResourcePolicyProviders.resourceRegion(resourcePolicyProviders, namespace, resource);
+        return resourceRegion == null ? region : resourceRegion;
+    }
+
+    /**
+     * {@code decided}, with the policy of the VPC endpoint the request was made through deciding beside the others
+     * ({@link #endpointRefusal}): a refusal names the VPC endpoint policy.
+     * As decided for a request made through no endpoint, and for one another policy explicitly denies.
+     */
+    private DecisionRecord withEndpointPolicy(DecisionRecord decided, RequestConnection connection,
+                                              RequestPrincipal principal, String action, String resource,
+                                              Map<String, List<String>> context) {
+        if (decided.outcome() == Outcome.EXPLICIT_DENY) {
+            return decided;
+        }
+        Outcome refused = endpointRefusal(connection, principal, action, resource, context);
+        if (refused == null || refused == Outcome.IMPLICIT_DENY && decided.outcome() != Outcome.ALLOW) {
+            return decided;
+        }
+        return new DecisionRecord(refused, PolicyLayer.VPC_ENDPOINT, null,
+                new Refusal(refused, PolicyLayer.VPC_ENDPOINT, null));
+    }
+
+    /**
+     * How the policy of the VPC endpoint the request was made through refuses it ({@link RequestEndpoint#refusal});
+     * null when it allows it, or the request was made through no endpoint.
+     */
+    private Outcome endpointRefusal(RequestConnection connection, RequestPrincipal principal, String action,
+                                    String resource, Map<String, List<String>> context) {
+        RequestEndpoint endpoint = connection == null ? null : connection.endpoint();
+        return endpoint == null ? null : endpoint.refusal(evaluator, principal, action, resource, context);
+    }
+
+    /**
      * The decision on {@code action} on {@code resource} for {@code caller}, and the context it was made in: the
      * resource's own policy decides beside the caller's, both having to allow across accounts. Without a
      * {@code resourcePolicyDecision} of the caller's own, the policies are resolved here through
@@ -2367,7 +2463,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                 conditionContext, resource, region, accountId, effectiveOwnerAccountId, action);
-        IamConditionContextResolver.putConnectionKeys(effectiveContext, connection);
+        RequestConnection routedConnection = routed(connection, action, regionCalled(action, resource, region));
+        IamConditionContextResolver.putConnectionKeys(effectiveContext, routedConnection, action);
         if (effectiveDecision == null) {
             RequestPrincipal principal = RequestPrincipal.caller(caller.arns().orElse(null));
             effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator,
@@ -2381,8 +2478,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 || accountId.equals(effectiveOwnerAccountId)
                 ? ResourceAccountRelationship.SAME_ACCOUNT
                 : ResourceAccountRelationship.CROSS_ACCOUNT;
-        return new Decided(evaluator.explain(caller.context(), effectiveDecision, accountRelationship,
-                action, resource, effectiveContext), effectiveOwnerAccountId);
+        return new Decided(withEndpointPolicy(evaluator.explain(caller.context(), effectiveDecision,
+                accountRelationship, action, resource, effectiveContext), routedConnection,
+                RequestPrincipal.caller(caller.arns().orElse(null)), action, resource, effectiveContext),
+                effectiveOwnerAccountId);
     }
 
     /**
