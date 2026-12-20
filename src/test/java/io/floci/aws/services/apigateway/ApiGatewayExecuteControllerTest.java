@@ -35,8 +35,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -371,6 +373,38 @@ class ApiGatewayExecuteControllerTest {
 
     private static InvokeResult proxyPayload(String payloadJson) {
         return new InvokeResult(200, null, payloadJson.getBytes(StandardCharsets.UTF_8), null, "req-1");
+    }
+
+    @Test
+    void buildProxyResponseRemapsConnectionAndKeepsOnlyEndToEndHeadersForARestApi() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"headers":{"Connection":"keep-alive","Keep-Alive":"timeout=5",
+                 "Transfer-Encoding":"chunked","X-Custom":"kept"},
+                 "multiValueHeaders":{"upgrade":["h2c"],"te":["trailers"]},"body":"hi"}
+                """), false)) {
+            assertEquals(List.of("keep-alive"), response.getStringHeaders().get("X-Amzn-Remapped-Connection"));
+            assertEquals(List.of("kept"), response.getStringHeaders().get("X-Custom"));
+            assertEquals(Set.of("x-amzn-remapped-connection", "x-custom", "content-type"),
+                    lowerCaseNames(response.getStringHeaders().keySet()));
+        }
+    }
+
+    @Test
+    void buildProxyResponseKeepsOnlyEndToEndHeadersForAnHttpApi() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"headers":{"connection":"keep-alive","keep-alive":"timeout=5",
+                 "proxy-connection":"keep-alive","content-type":"application/json"},
+                 "multiValueHeaders":{"x-custom":["a","b"]},"body":"{}"}
+                """), true, true)) {
+            assertEquals(List.of("a", "b"), response.getStringHeaders().get("x-custom"));
+            assertEquals(Set.of("content-type", "x-custom"), lowerCaseNames(response.getStringHeaders().keySet()));
+        }
+    }
+
+    private static Set<String> lowerCaseNames(Set<String> names) {
+        return names.stream().map(name -> name.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
     }
 
     @Test

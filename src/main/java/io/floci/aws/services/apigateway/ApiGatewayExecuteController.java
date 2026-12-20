@@ -1921,12 +1921,20 @@ public class ApiGatewayExecuteController {
 
             JsonNode respHeaders = node.get("headers");
             if (respHeaders != null && respHeaders.isObject()) {
-                respHeaders.properties().iterator().forEachRemaining(e -> builder.header(e.getKey(), JsonNodes.asText(e.getValue())));
+                respHeaders.properties().iterator().forEachRemaining(e -> {
+                    String name = proxyResponseHeaderName(e.getKey(), httpApi);
+                    if (name != null) {
+                        builder.header(name, JsonNodes.asText(e.getValue()));
+                    }
+                });
             }
             JsonNode multiHeaders = node.get("multiValueHeaders");
             if (multiHeaders != null && multiHeaders.isObject()) {
                 multiHeaders.properties().iterator().forEachRemaining(e -> {
-                    if (e.getValue().isArray()) e.getValue().forEach(v -> builder.header(e.getKey(), JsonNodes.asText(v)));
+                    String name = proxyResponseHeaderName(e.getKey(), httpApi);
+                    if (name != null && e.getValue().isArray()) {
+                        e.getValue().forEach(v -> builder.header(name, JsonNodes.asText(v)));
+                    }
                 });
             }
             if (payloadV2) {
@@ -1955,6 +1963,27 @@ public class ApiGatewayExecuteController {
             }
             return Response.status(502).entity(result.getPayload()).type(MediaType.APPLICATION_JSON).build();
         }
+    }
+
+    /**
+     * Connection-specific fields of a Lambda proxy response, which describe the function's connection and not the
+     * client's: HTTP/2 forbids them (RFC 9113 section 8.2.2), so relaying one resets the client's stream.
+     */
+    private static final Set<String> CONNECTION_SPECIFIC_RESPONSE_HEADERS = Set.of(
+            "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "te", "trailer",
+            "transfer-encoding", "upgrade");
+
+    /**
+     * The name a Lambda proxy response header reaches the client under, or null when it is dropped. A REST API
+     * remaps {@code Connection} to {@code X-Amzn-Remapped-Connection} and drops the other connection-specific
+     * fields, as its integration header table documents; an HTTP API drops them all.
+     */
+    static String proxyResponseHeaderName(String name, boolean httpApi) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (!CONNECTION_SPECIFIC_RESPONSE_HEADERS.contains(lower)) {
+            return name;
+        }
+        return !httpApi && "connection".equals(lower) ? "X-Amzn-Remapped-" + name : null;
     }
 
     /** The status and generic message an HTTP API answers with when its Lambda integration fails. */
