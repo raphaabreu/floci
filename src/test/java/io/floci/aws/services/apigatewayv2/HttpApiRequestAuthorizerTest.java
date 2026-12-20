@@ -43,6 +43,7 @@ class HttpApiRequestAuthorizerTest {
     private static String httpApiId;
     private static String integrationId;
     private static String routeId;
+    private static String pathParamsRouteId;
     private static String allowAuthorizerId;
     private static String denyAuthorizerId;
     private static String errorAuthorizerId;
@@ -212,6 +213,16 @@ class HttpApiRequestAuthorizerTest {
                 .contentType(ContentType.JSON)
                 .body("""
                         {"routeKey":"GET /hello","target":"integrations/%s"}
+                        """.formatted(integrationId))
+                .when().post("/v2/apis/" + httpApiId + "/routes")
+                .then()
+                .statusCode(201)
+                .extract().path("routeId");
+
+        pathParamsRouteId = given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"routeKey":"GET /v1/clients/{clientId}/agents/{agentId}/bootstrap","target":"integrations/%s"}
                         """.formatted(integrationId))
                 .when().post("/v2/apis/" + httpApiId + "/routes")
                 .then()
@@ -689,6 +700,45 @@ class HttpApiRequestAuthorizerTest {
         assertEquals("review", authEvent.path("stageVariables").path("environment").asString());
     }
 
+    // ──────────────────────────── Test: The authorizer event carries the route's path parameters ────────────────────────────
+
+    @Test
+    @Order(91)
+    void payloadFormat10EventCarriesPathParameters() throws Exception {
+        JsonNode pathParameters = authorizerEventPathParameters(echoV1AuthorizerId);
+
+        assertEquals("client-1", pathParameters.path("clientId").asString());
+        assertEquals("agent-2", pathParameters.path("agentId").asString());
+    }
+
+    @Test
+    @Order(92)
+    void payloadFormat20EventCarriesPathParameters() throws Exception {
+        JsonNode pathParameters = authorizerEventPathParameters(echoV2AuthorizerId);
+
+        assertEquals("client-1", pathParameters.path("clientId").asString());
+        assertEquals("agent-2", pathParameters.path("agentId").asString());
+    }
+
+    private static JsonNode authorizerEventPathParameters(String authorizerId) throws Exception {
+        given()
+                .contentType(ContentType.JSON)
+                .body("""
+                        {"authorizationType":"CUSTOM","authorizerId":"%s"}
+                        """.formatted(authorizerId))
+                .when().patch("/v2/apis/" + httpApiId + "/routes/" + pathParamsRouteId)
+                .then().statusCode(200);
+
+        String response = given()
+                .when().get("/execute-api/" + httpApiId + "/test/v1/clients/client-1/agents/agent-2/bootstrap")
+                .then().statusCode(200)
+                .extract().body().asString();
+        String authEventStr = MAPPER.readTree(response).path("authorizer").path("lambda")
+                .path("receivedEvent").asString(null);
+        assertNotNull(authEventStr, "Echo authorizer should embed receivedEvent in context");
+        return MAPPER.readTree(authEventStr).path("pathParameters");
+    }
+
     // ──────────────────────────── Test: No authorizer (NONE) allows request ────────────────────────────
 
     @Test
@@ -743,6 +793,9 @@ class HttpApiRequestAuthorizerTest {
     @Order(999)
     void cleanup() throws Exception {
         if (routeId != null) given().when().delete("/v2/apis/" + httpApiId + "/routes/" + routeId);
+        if (pathParamsRouteId != null) {
+            given().when().delete("/v2/apis/" + httpApiId + "/routes/" + pathParamsRouteId);
+        }
         if (httpApiId != null) given().when().delete("/v2/apis/" + httpApiId);
         deleteFunctions(BACKEND_FN, ALLOW_FN, DENY_FN, ERROR_FN, SIMPLE_ALLOW_FN,
                 SIMPLE_DENY_FN, ECHO_FN, NESTED_CTX_FN, CONTEXTLESS_FN);
