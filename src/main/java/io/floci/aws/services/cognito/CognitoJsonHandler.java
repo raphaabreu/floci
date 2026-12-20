@@ -13,6 +13,7 @@ import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.ManagedLoginBranding;
 import io.floci.aws.services.cognito.model.ResourceServer;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
+import io.floci.aws.services.cognito.model.RiskConfiguration;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
@@ -77,6 +78,8 @@ public class CognitoJsonHandler {
             case "ListTagsForResource" -> handleListTagsForResource(request);
             case "GetUserPoolMfaConfig" -> handleGetUserPoolMfaConfig(request);
             case "SetUserPoolMfaConfig" -> handleSetUserPoolMfaConfig(request);
+            case "SetRiskConfiguration" -> handleSetRiskConfiguration(request);
+            case "DescribeRiskConfiguration" -> handleDescribeRiskConfiguration(request);
             case "DeleteUserPool" -> handleDeleteUserPool(request);
             case "CreateUserPoolClient" -> handleCreateUserPoolClient(request);
             case "DescribeUserPoolClient" -> handleDescribeUserPoolClient(request);
@@ -303,6 +306,57 @@ public class CognitoJsonHandler {
             }
             node.put("UserVerification", CognitoService.webAuthnUserVerification(pool));
         }
+        return response;
+    }
+
+    private Response handleSetRiskConfiguration(JsonNode request) {
+        String userPoolId = JsonNodes.asText(request.path("UserPoolId"), null);
+        String clientId = JsonNodes.asText(request.path("ClientId"), null);
+        RiskConfiguration configuration = service.setRiskConfiguration(
+                userPoolId,
+                clientId,
+                objectMember(request, "CompromisedCredentialsRiskConfiguration"),
+                objectMember(request, "AccountTakeoverRiskConfiguration"),
+                objectMember(request, "RiskExceptionConfiguration"));
+        return Response.ok(buildRiskConfigurationResponse(userPoolId, clientId, configuration)).build();
+    }
+
+    private Response handleDescribeRiskConfiguration(JsonNode request) {
+        String userPoolId = JsonNodes.asText(request.path("UserPoolId"), null);
+        String clientId = JsonNodes.asText(request.path("ClientId"), null);
+        RiskConfiguration configuration = service.describeRiskConfiguration(userPoolId, clientId);
+        return Response.ok(buildRiskConfigurationResponse(userPoolId, clientId, configuration)).build();
+    }
+
+    /**
+     * Shared by Set and Describe, which answer with the same shape: the scope the configuration sits
+     * at, the members that were set, and the modification time in epoch seconds. A scope with no
+     * configuration reports the ids alone.
+     */
+    private ObjectNode buildRiskConfigurationResponse(String userPoolId, String clientId,
+                                                      RiskConfiguration configuration) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode node = response.putObject("RiskConfiguration");
+        node.put("UserPoolId", userPoolId);
+        if (clientId != null) {
+            node.put("ClientId", clientId);
+        }
+        if (configuration == null) {
+            return response;
+        }
+        if (configuration.getCompromisedCredentialsRiskConfiguration() != null) {
+            node.set("CompromisedCredentialsRiskConfiguration",
+                    objectMapper.valueToTree(configuration.getCompromisedCredentialsRiskConfiguration()));
+        }
+        if (configuration.getAccountTakeoverRiskConfiguration() != null) {
+            node.set("AccountTakeoverRiskConfiguration",
+                    objectMapper.valueToTree(configuration.getAccountTakeoverRiskConfiguration()));
+        }
+        if (configuration.getRiskExceptionConfiguration() != null) {
+            node.set("RiskExceptionConfiguration",
+                    objectMapper.valueToTree(configuration.getRiskExceptionConfiguration()));
+        }
+        node.put("LastModifiedDate", configuration.getLastModifiedDate());
         return response;
     }
 

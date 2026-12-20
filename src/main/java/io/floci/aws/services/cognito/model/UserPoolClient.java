@@ -41,6 +41,9 @@ public class UserPoolClient {
     /** One managed login branding per client, or null when none has been created. */
     private ManagedLoginBranding managedLoginBranding;
 
+    /** SetRiskConfiguration at this client's scope; null while that scope has none. */
+    private RiskConfiguration riskConfiguration;
+
     public UserPoolClient() {
         long now = System.currentTimeMillis() / 1000L;
         this.creationDate = now;
@@ -147,5 +150,10 @@ public class UserPoolClient {
     public ManagedLoginBranding getManagedLoginBranding() { return managedLoginBranding; }
     public void setManagedLoginBranding(ManagedLoginBranding managedLoginBranding) {
         this.managedLoginBranding = managedLoginBranding;
+    }
+
+    public RiskConfiguration getRiskConfiguration() { return riskConfiguration; }
+    public void setRiskConfiguration(RiskConfiguration riskConfiguration) {
+        this.riskConfiguration = riskConfiguration;
     }
 }

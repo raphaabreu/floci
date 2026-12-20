@@ -48,6 +48,8 @@ public class UserPool {
     private volatile Map<String, String> userPoolTags = new HashMap<>();
     private Map<String, Object> adminCreateUserConfig = new HashMap<>();
     private Map<String, Object> userPoolAddOns = new HashMap<>();
+    /** SetRiskConfiguration at pool scope; null while that scope has none. */
+    private RiskConfiguration riskConfiguration;
     private Map<String, Object> usernameConfiguration = new HashMap<>();
     private Map<String, Object> accountRecoverySetting = new HashMap<>();
     private Map<String, Object> userAttributeUpdateSettings = new HashMap<>();
@@ -175,6 +177,11 @@ public class UserPool {
 
     public Map<String, Object> getUserPoolAddOns() { return userPoolAddOns; }
     public void setUserPoolAddOns(Map<String, Object> userPoolAddOns) { this.userPoolAddOns = userPoolAddOns; }
+
+    public RiskConfiguration getRiskConfiguration() { return riskConfiguration; }
+    public void setRiskConfiguration(RiskConfiguration riskConfiguration) {
+        this.riskConfiguration = riskConfiguration;
+    }
 
     public Map<String, Object> getUsernameConfiguration() { return usernameConfiguration; }
     public void setUsernameConfiguration(Map<String, Object> usernameConfiguration) { this.usernameConfiguration = usernameConfiguration; }
