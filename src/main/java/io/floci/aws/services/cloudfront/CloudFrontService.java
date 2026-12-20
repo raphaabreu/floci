@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CertificateReferenceResolver;
@@ -253,6 +254,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final WafV2Service wafV2;
     private final AcmService acm;
     private final Route53Service route53;
+    private final TlsCertificateManager certificateManager;
     private final String configuredDomainSuffix;
     /**
      * Host suffixes under which every distribution is served as {@code <id><suffix>}, whatever
@@ -266,15 +268,18 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final List<String> localDeliverySuffixes;
     private final Pattern lambdaOriginHost;
 
-    public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver) {
+    public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
+                             TlsCertificateManager certificateManager) {
         this(factory, config, regionResolver, null, null,
-                new CloudFrontKeyValueStoreService(factory, regionResolver), null);
+                new CloudFrontKeyValueStoreService(factory, regionResolver), null, null, null, certificateManager);
     }
 
     public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                              IamService iamService, CertificateReferenceResolver certificates,
-                             CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2) {
-        this(factory, config, regionResolver, iamService, certificates, keyValueStores, wafV2, null, null);
+                             CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2,
+                             TlsCertificateManager certificateManager) {
+        this(factory, config, regionResolver, iamService, certificates, keyValueStores, wafV2, null, null,
+                certificateManager);
     }
 
     /**
@@ -285,13 +290,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                              IamService iamService, CertificateReferenceResolver certificates,
                              CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2,
-                             AcmService acm, Route53Service route53) {
+                             AcmService acm, Route53Service route53, TlsCertificateManager certificateManager) {
         this.acm = acm;
         this.route53 = route53;
         this.iamService = iamService;
         this.certificates = certificates;
         this.keyValueStores = keyValueStores;
         this.wafV2 = wafV2;
+        this.certificateManager = certificateManager;
         this.distStore = factory.create("cloudfront", "cloudfront-distributions.json",
                 new TypeReference<Map<String, Distribution>>() {});
         this.connectionGroupStore = factory.create("cloudfront", "cloudfront-connection-groups.json",
@@ -341,7 +347,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Distributions ─────────────────────────────────────────────────────────
 
-    public synchronized Distribution createDistribution(Distribution dist, Map<String, String> tags) {
+    public Distribution createDistribution(Distribution dist, Map<String, String> tags) {
+        Distribution created = createDistributionLocked(dist, tags);
+        // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
+        ensureAliasHosts(created.getConfig());
+        return created;
+    }
+
+    private synchronized Distribution createDistributionLocked(Distribution dist, Map<String, String> tags) {
         ensureAliasesAvailable(dist.getConfig(), null);
         validateOriginSettings(dist.getConfig());
         validateOriginCustomHeaders(dist.getConfig());
@@ -377,7 +390,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 new AwsException("NoSuchDistribution", "The specified distribution does not exist.", 404));
     }
 
-    public synchronized Distribution updateDistribution(String id, String ifMatch, Distribution updated) {
+    public Distribution updateDistribution(String id, String ifMatch, Distribution updated) {
+        Distribution saved = updateDistributionLocked(id, ifMatch, updated);
+        // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
+        ensureAliasHosts(saved.getConfig());
+        return saved;
+    }
+
+    private synchronized Distribution updateDistributionLocked(String id, String ifMatch, Distribution updated) {
         Distribution existing = getDistribution(id);
         if (!existing.getEtag().equals(ifMatch)) {
             throw new AwsException("InvalidIfMatchVersion",
@@ -412,6 +432,19 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             ensureDefaultConnectionGroupForTenantOnly(updated.getConfig());
             return updated;
         });
+    }
+
+    private void ensureAliasHosts(DistributionConfig config) {
+        if (config == null || config.getAliases() == null) {
+            return;
+        }
+        ensureHosts(config.getAliases());
+    }
+
+    private void ensureHosts(List<String> hosts) {
+        for (String host : hosts) {
+            certificateManager.ensureHost(host);
+        }
     }
 
     /**
@@ -1044,7 +1077,13 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return paginate(all, marker, maxItems, Distribution::getId);
     }
 
-    public synchronized void associateAlias(String targetDistributionId, String alias) {
+    public void associateAlias(String targetDistributionId, String alias) {
+        associateAliasLocked(targetDistributionId, alias);
+        // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
+        certificateManager.ensureHost(alias);
+    }
+
+    private synchronized void associateAliasLocked(String targetDistributionId, String alias) {
         if (alias == null || alias.isBlank()) {
             throw new AwsException("InvalidArgument", "The alias must not be empty.", 400);
         }
@@ -1621,26 +1660,41 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Distribution tenants ──────────────────────────────────────────────────
 
-    public synchronized DistributionTenant createDistributionTenant(String distributionId, String name,
-                                                                    List<String> domains,
-                                                                    Map<String, String> tags,
-                                                                    TenantCustomizations customizations,
-                                                                    Map<String, String> parameters,
-                                                                    String connectionGroupId,
-                                                                    Boolean enabled) {
+    public DistributionTenant createDistributionTenant(String distributionId, String name,
+                                                       List<String> domains,
+                                                       Map<String, String> tags,
+                                                       TenantCustomizations customizations,
+                                                       Map<String, String> parameters,
+                                                       String connectionGroupId,
+                                                       Boolean enabled) {
         return createDistributionTenant(distributionId, name, domains, tags, customizations, parameters,
                 connectionGroupId, enabled, null);
     }
 
     /** @param managedCertificate the {@code ManagedCertificateRequest}, or null when the request has none */
-    public synchronized DistributionTenant createDistributionTenant(String distributionId, String name,
-                                                                    List<String> domains,
-                                                                    Map<String, String> tags,
-                                                                    TenantCustomizations customizations,
-                                                                    Map<String, String> parameters,
-                                                                    String connectionGroupId,
-                                                                    Boolean enabled,
-                                                                    ManagedCertificateRequest managedCertificate) {
+    public DistributionTenant createDistributionTenant(String distributionId, String name,
+                                                       List<String> domains,
+                                                       Map<String, String> tags,
+                                                       TenantCustomizations customizations,
+                                                       Map<String, String> parameters,
+                                                       String connectionGroupId,
+                                                       Boolean enabled,
+                                                       ManagedCertificateRequest managedCertificate) {
+        DistributionTenant tenant = createDistributionTenantLocked(distributionId, name, domains, tags,
+                customizations, parameters, connectionGroupId, enabled, managedCertificate);
+        // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
+        ensureHosts(tenant.getDomains());
+        return tenant;
+    }
+
+    private synchronized DistributionTenant createDistributionTenantLocked(String distributionId, String name,
+                                                                           List<String> domains,
+                                                                           Map<String, String> tags,
+                                                                           TenantCustomizations customizations,
+                                                                           Map<String, String> parameters,
+                                                                           String connectionGroupId,
+                                                                           Boolean enabled,
+                                                                           ManagedCertificateRequest managedCertificate) {
         requireTenantName(name);
         requireTenantDomains(domains);
         Distribution distribution = requireTenantOnlyDistribution(distributionId);
@@ -2085,13 +2139,13 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * ({@code Domains}, {@code Parameters} and {@code Customizations} wholesale). {@code Name} is
      * immutable and {@code Tags} change through TagResource, so neither is a parameter here.
      */
-    public synchronized DistributionTenant updateDistributionTenant(String id, String ifMatch,
-                                                                    String distributionId,
-                                                                    List<String> domains,
-                                                                    TenantCustomizations customizations,
-                                                                    Map<String, String> parameters,
-                                                                    String connectionGroupId,
-                                                                    Boolean enabled) {
+    public DistributionTenant updateDistributionTenant(String id, String ifMatch,
+                                                       String distributionId,
+                                                       List<String> domains,
+                                                       TenantCustomizations customizations,
+                                                       Map<String, String> parameters,
+                                                       String connectionGroupId,
+                                                       Boolean enabled) {
         return updateDistributionTenant(id, ifMatch, distributionId, domains, customizations, parameters,
                 connectionGroupId, enabled, null);
     }
@@ -2100,14 +2154,31 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * @param managedCertificate a {@code ManagedCertificateRequest}, which requests a new certificate for the
      *                           tenant's domains as they stand after the update; null keeps the current one
      */
-    public synchronized DistributionTenant updateDistributionTenant(String id, String ifMatch,
-                                                                    String distributionId,
-                                                                    List<String> domains,
-                                                                    TenantCustomizations customizations,
-                                                                    Map<String, String> parameters,
-                                                                    String connectionGroupId,
-                                                                    Boolean enabled,
-                                                                    ManagedCertificateRequest managedCertificate) {
+    public DistributionTenant updateDistributionTenant(String id, String ifMatch,
+                                                       String distributionId,
+                                                       List<String> domains,
+                                                       TenantCustomizations customizations,
+                                                       Map<String, String> parameters,
+                                                       String connectionGroupId,
+                                                       Boolean enabled,
+                                                       ManagedCertificateRequest managedCertificate) {
+        DistributionTenant tenant = updateDistributionTenantLocked(id, ifMatch, distributionId, domains,
+                customizations, parameters, connectionGroupId, enabled, managedCertificate);
+        if (domains != null) {
+            // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
+            ensureHosts(domains);
+        }
+        return tenant;
+    }
+
+    private synchronized DistributionTenant updateDistributionTenantLocked(String id, String ifMatch,
+                                                                           String distributionId,
+                                                                           List<String> domains,
+                                                                           TenantCustomizations customizations,
+                                                                           Map<String, String> parameters,
+                                                                           String connectionGroupId,
+                                                                           Boolean enabled,
+                                                                           ManagedCertificateRequest managedCertificate) {
         requireIfMatch(ifMatch);
         DistributionTenant tenant = requireDistributionTenant(id);
         syncManagedCertificate(tenant);
@@ -3786,8 +3857,16 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CopyDistribution ──────────────────────────────────────────────────────
 
-    public synchronized Distribution copyDistribution(String primaryDistributionId, String callerReference,
-                                                       Map<String, String> tags) {
+    public Distribution copyDistribution(String primaryDistributionId, String callerReference,
+                                         Map<String, String> tags) {
+        Distribution copy = copyDistributionLocked(primaryDistributionId, callerReference, tags);
+        // Outside the lock: the reissue blocks until the HTTPS listener has switched certificates.
+        ensureAliasHosts(copy.getConfig());
+        return copy;
+    }
+
+    private synchronized Distribution copyDistributionLocked(String primaryDistributionId, String callerReference,
+                                                             Map<String, String> tags) {
         Distribution primary = getDistribution(primaryDistributionId);
         Distribution copy = new Distribution();
         copy.setConfig(primary.getConfig());
@@ -3795,7 +3874,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             copy.getConfig().setCallerReference(callerReference);
             copy.getConfig().setStaging(true);
         }
-        return createDistribution(copy, tags);
+        return createDistributionLocked(copy, tags);
     }
 
     // ── Public Keys ───────────────────────────────────────────────────────────

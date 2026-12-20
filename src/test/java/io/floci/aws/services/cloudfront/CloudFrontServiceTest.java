@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlParser;
@@ -163,7 +164,8 @@ class CloudFrontServiceTest {
         when(servicesConfig.cloudfront()).thenReturn(cloudFrontConfig);
         when(cloudFrontConfig.domainSuffix()).thenReturn(Optional.ofNullable(domainSuffix));
 
-        return new CloudFrontService(storageFactory, config, new RegionResolver(region, ACCOUNT));
+        return new CloudFrontService(storageFactory, config, new RegionResolver(region, ACCOUNT),
+                Mockito.mock(TlsCertificateManager.class));
     }
 
     @Test

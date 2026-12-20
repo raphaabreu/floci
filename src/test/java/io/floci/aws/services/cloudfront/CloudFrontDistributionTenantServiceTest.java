@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -553,7 +554,8 @@ class CloudFrontDistributionTenantServiceTest {
     private final Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
 
     private CloudFrontService service() {
-        return new CloudFrontService(storageFactory(), config(), new RegionResolver("us-east-1", ACCOUNT));
+        return new CloudFrontService(storageFactory(), config(), new RegionResolver("us-east-1", ACCOUNT),
+                mock(TlsCertificateManager.class));
     }
 
     /** The service with WAF wired in, so a web ACL a tenant names must be a {@code CLOUDFRONT} one that exists. */
@@ -561,7 +563,8 @@ class CloudFrontDistributionTenantServiceTest {
         StorageFactory storageFactory = storageFactory();
         RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
         return new CloudFrontService(storageFactory, config(), regionResolver, null, null,
-                new CloudFrontKeyValueStoreService(storageFactory, regionResolver), waf);
+                new CloudFrontKeyValueStoreService(storageFactory, regionResolver), waf,
+                mock(TlsCertificateManager.class));
     }
 
     /** The service with ACM and Route 53 mocked, so a test sets a managed certificate's status and the DNS. */
@@ -569,7 +572,8 @@ class CloudFrontDistributionTenantServiceTest {
         StorageFactory storageFactory = storageFactory();
         RegionResolver regionResolver = new RegionResolver("us-east-1", ACCOUNT);
         return new CloudFrontService(storageFactory, config(), regionResolver, null, null,
-                new CloudFrontKeyValueStoreService(storageFactory, regionResolver), null, acm, route53);
+                new CloudFrontKeyValueStoreService(storageFactory, regionResolver), null, acm, route53,
+                mock(TlsCertificateManager.class));
     }
 
     /**
