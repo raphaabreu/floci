@@ -3799,6 +3799,8 @@ public class ApiGatewayExecuteController {
                 : buildRequestAuthorizerEventV1(httpMethod, path, apiId, stageName,
                         region, headers, uriInfo, stageVariables);
         ((ObjectNode) event.path("requestContext")).put("routeKey", route.getRouteKey());
+        ObjectNode pathParameters = (ObjectNode) event.path("pathParameters");
+        extractV2PathParams(route.getRouteKey(), path).forEach(pathParameters::put);
         List<String> identityValues = new ArrayList<>();
         List<String> identitySources = authorizer.getIdentitySource();
         if (identitySources != null) {
