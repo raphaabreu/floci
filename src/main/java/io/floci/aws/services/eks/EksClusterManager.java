@@ -42,6 +42,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.RestrictedContainerPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
@@ -1073,6 +1074,10 @@ public class EksClusterManager
     }
 
     private void startCluster(Cluster cluster, Integer retainedPort) {
+        if (RestrictedContainerPolicy.enabled(config)) {
+            throw new IllegalStateException(RestrictedContainerPolicy.refusal(
+                    "The privileged k3s container of EKS cluster " + cluster.getName()));
+        }
         String image = resolveClusterImage(cluster);
         if (cluster.getDockerName() == null) {
             cluster.setDockerName(accountQualifiedName(cluster));

@@ -95,6 +95,39 @@ class CodeBuildServiceTest {
         verify(runner).startBuild(eq(REGION), any(Build.class), any(Project.class), eq(null));
     }
 
+    @Test
+    void theRestrictedContainerPolicyRefusesAPrivilegedBuildTheOperatorAllows() {
+        CodeBuildRunner runner = mock(CodeBuildRunner.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().codebuild().allowPrivilegedContainers()).thenReturn(true);
+        when(config.docker().restrictedContainerPolicy()).thenReturn(true);
+        CodeBuildService service = new CodeBuildService(runner, config, null);
+        ProjectEnvironment environment = new ProjectEnvironment();
+        environment.setPrivilegedMode(true);
+        createProject(service, "privileged-project", environment);
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.startBuild(REGION, ACCOUNT,
+                "privileged-project", null, null, null, null, null, null, null));
+
+        assertEquals("InvalidInputException", failure.getErrorCode());
+        assertEquals("Privileged mode is refused under floci.docker.restricted-container-policy"
+                + " (FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY).", failure.getMessage());
+        verifyNoInteractions(runner);
+    }
+
+    @Test
+    void theRestrictedContainerPolicyLetsAnUnprivilegedBuildRun() {
+        CodeBuildRunner runner = mock(CodeBuildRunner.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.docker().restrictedContainerPolicy()).thenReturn(true);
+        CodeBuildService service = new CodeBuildService(runner, config, null);
+        createProject(service, "plain-project", new ProjectEnvironment());
+
+        service.startBuild(REGION, ACCOUNT, "plain-project", null, null, null, null, null, null, null);
+
+        verify(runner).startBuild(eq(REGION), any(Build.class), any(Project.class), eq(null));
+    }
+
     /** The runner starts the container from the build's environment, which an UpdateProject must not reach. */
     @Test
     void aProjectUpdateAfterStartBuildLeavesTheBuildUnprivileged() {

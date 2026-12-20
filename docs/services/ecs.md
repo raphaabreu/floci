@@ -1342,6 +1342,8 @@ A container device's `hostPath` (`linuxParameters.devices`) goes through the sam
 
 An EC2 task definition may contain `privileged: true`, but in Docker mode `RunTask` and `StartTask` refuse a task using it with a `ClientException` unless the Floci operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all host devices and can bypass the host path restrictions above, so enable this only when task definition callers are trusted.
 
+With `FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY=true`, `RegisterTaskDefinition` refuses privileged containers, the host's network, PID or IPC namespace, added capabilities and devices whatever the switches above say, and a host volume must sit under a root with no symbolic link below it. See [Restricted Container Policy](../configuration/docker.md#restricted-container-policy).
+
 A rejected `sourcePath` or device `hostPath` fails `RegisterTaskDefinition` with `InvalidParameterException`; a rejection caught again at `RunTask` time (e.g. a task definition registered before this policy existed) stops the task with that message as its `stoppedReason`. Named Docker volumes, EFS volumes, and host volumes with no `sourcePath` (ephemeral storage shared within a task) are unaffected by these checks.
 
 ### EFS volume ownership

@@ -251,6 +251,12 @@ public final class EcsLinuxParameters {
         return privileged;
     }
 
+    /** Every capability the definition adds, as written. */
+    static List<String> addedCapabilities(ContainerDefinition def) {
+        Map<?, ?> parameters = of(def);
+        return parameters == null ? List.of() : capabilities(parameters, "add");
+    }
+
     /** The host path of each device the definition asks for, which {@link HostVolumePolicy} checks. */
     public static List<String> deviceHostPaths(ContainerDefinition def) {
         Map<?, ?> parameters = of(def);
