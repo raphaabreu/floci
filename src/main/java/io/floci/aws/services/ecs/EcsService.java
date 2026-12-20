@@ -1054,6 +1054,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (fargate) {
             validateFargateUnsupportedParameters(request);
         }
+        containerManager.refuseUnderRestrictedPolicy(request.getNetworkMode(), request.getPidMode(),
+                request.getIpcMode(), containerDefs);
         if (containerDefs != null) {
             containerDefs.forEach(containerManager::checkDeviceHostPaths);
         }

@@ -29,6 +29,7 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerStatsNetworks;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.core.common.docker.RestrictedContainerPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -301,6 +302,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * calls it again before it starts a container.
      */
     public void refusePrivilegedUnlessAllowed(TaskDefinition taskDef) {
+        refuseUnderRestrictedPolicy(taskDef.getNetworkMode(), taskDef.getPidMode(), taskDef.getIpcMode(),
+                taskDef.getContainerDefinitions());
         if (config.services().ecs().allowPrivilegedContainers() || taskDef.getContainerDefinitions() == null) {
             return;
         }
@@ -316,6 +319,47 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         + " to container " + def.getName() + " requires" + PRIVILEGED_SWITCH, 400);
             }
         }
+    }
+
+    /**
+     * Refuses, under {@link RestrictedContainerPolicy}, a task definition asking for privilege, the host's
+     * network, PID or IPC namespace, an added capability or a device. RegisterTaskDefinition calls it,
+     * and the launch again for a definition stored before the policy was on.
+     */
+    public void refuseUnderRestrictedPolicy(NetworkMode networkMode, String pidMode, String ipcMode,
+                                            List<ContainerDefinition> containerDefs) {
+        if (!RestrictedContainerPolicy.enabled(config)) {
+            return;
+        }
+        if (networkMode == NetworkMode.host) {
+            throw restrictedRefusal("networkMode host");
+        }
+        if ("host".equals(pidMode)) {
+            throw restrictedRefusal("pidMode host");
+        }
+        if ("host".equals(ipcMode)) {
+            throw restrictedRefusal("ipcMode host");
+        }
+        if (containerDefs == null) {
+            return;
+        }
+        for (ContainerDefinition def : containerDefs) {
+            if (Boolean.TRUE.equals(def.getPrivileged())) {
+                throw restrictedRefusal("privileged on container " + def.getName());
+            }
+            List<String> capabilities = EcsLinuxParameters.addedCapabilities(def);
+            if (!capabilities.isEmpty()) {
+                throw restrictedRefusal("Adding the Linux capabilities " + capabilities
+                        + " to container " + def.getName());
+            }
+            if (!EcsLinuxParameters.deviceHostPaths(def).isEmpty()) {
+                throw restrictedRefusal("linuxParameters.devices on container " + def.getName());
+            }
+        }
+    }
+
+    private static AwsException restrictedRefusal(String what) {
+        return new AwsException("ClientException", RestrictedContainerPolicy.refusal(what), 400);
     }
 
     private EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,

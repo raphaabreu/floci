@@ -29,6 +29,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.RestrictedContainerPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.core.common.docker.SharedMounts;
 import io.floci.aws.core.common.docker.UserDataPipeline;
@@ -724,7 +725,7 @@ public class Ec2ContainerManager {
                     // Created just now, privileged exactly when the operator allows it.
                     configureGuestMetadataEndpoint(containerId, instanceId,
                             metadataHost(started.vpcNetwork(), flociHost), imdsPort,
-                            config.services().ec2().allowPrivilegedInstances(), () -> true);
+                            privilegedInstancesAllowed(), () -> true);
                 } else {
                     configureHelperMetadataEndpoint(started.namespace().helperId(), instanceId,
                             metadataHost(started.vpcNetwork(), flociHost), imdsPort);
@@ -876,13 +877,18 @@ public class Ec2ContainerManager {
         });
     }
 
+    /** The operator's switch, which {@link RestrictedContainerPolicy} overrides. */
+    private boolean privilegedInstancesAllowed() {
+        return config.services().ec2().allowPrivilegedInstances() && !RestrictedContainerPolicy.enabled(config);
+    }
+
     private ContainerSpec buildContainerSpec(String containerName, ResolvedAmiImage image, String region,
                                              String serviceEndpoint, String imdsEndpoint, String instanceId,
                                              int sshHostPort, SecurityGroupFirewallManager.Namespace namespace,
                                              boolean hasInstanceProfile, String instanceType,
                                              List<String> gpuDevices) {
-        boolean privileged = namespace == null && config.services().ec2().allowPrivilegedInstances();
-        if (image.systemd() && !config.services().ec2().allowPrivilegedInstances()) {
+        boolean privileged = namespace == null && privilegedInstancesAllowed();
+        if (image.systemd() && !privilegedInstancesAllowed()) {
             // RunInstances refuses these images first; this keeps any other caller off the shapes that hand a systemd
             // guest the host, privilege or the host's cgroup tree.
             throw new IllegalStateException("A systemd guest needs floci.services.ec2.allow-privileged-instances");

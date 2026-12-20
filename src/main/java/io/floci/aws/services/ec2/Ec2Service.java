@@ -21,6 +21,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.common.docker.RestrictedContainerPolicy;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -5779,8 +5780,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // then replaces the image to actually run.
                 String launchableImageId = resolveLaunchableImageId(region, imageId);
                 dockerImage = amiImageResolver.resolveImage(launchableImageId);
-                if (!config.services().ec2().allowPrivilegedInstances()
-                        && amiImageResolver.needsPrivilegedInstance(launchableImageId)) {
+                boolean needsPrivilege = amiImageResolver.needsPrivilegedInstance(launchableImageId);
+                if (needsPrivilege && RestrictedContainerPolicy.enabled(config)) {
+                    throw new AwsException("UnsupportedOperation", RestrictedContainerPolicy.refusal(
+                            "Image " + imageId + ", which boots systemd or a kubelet in a privileged"
+                                    + " instance container,"), 400);
+                }
+                if (!config.services().ec2().allowPrivilegedInstances() && needsPrivilege) {
                     throw new AwsException("UnsupportedOperation", "Image " + imageId + " boots systemd or a kubelet,"
                             + " which needs a privileged instance container; set"
                             + " floci.services.ec2.allow-privileged-instances"

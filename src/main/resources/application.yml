@@ -430,6 +430,10 @@ floci:
     # with the @WithDefault on EmulatorConfig.DockerConfig.allowSshHost: a value set here WINS
     # over the annotation.
     allow-ssh-host: false
+    # FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY: opt-in; refuse any request that would start a caller-defined
+    # container with host-level reach (privilege, host namespaces, added capabilities, devices, host
+    # paths outside the ECS roots or through a symlink), whatever the per-service allow switches say.
+    restricted-container-policy: false
     # FLOCI_DOCKER_MAX_CONNECTIONS: connection pool size for Floci's short Docker calls. Past the
     # limit, create/start/stop/remove wait for a free connection and the emulator stalls. Keep in step
     # with the @WithDefault on EmulatorConfig.DockerConfig.maxConnections: a value set here WINS

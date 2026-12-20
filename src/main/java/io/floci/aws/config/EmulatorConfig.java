@@ -5198,6 +5198,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean allowSshHost();
 
         /**
+         * Opt-in: refuse any API request that would start a caller-defined container with host-level reach. ECS task
+         * definitions asking for {@code privileged}, host network, PID or IPC mode, added Linux
+         * capabilities or devices are refused, and a host volume must sit under
+         * {@code floci.services.ecs.host-volume-roots} with no symbolic link below its root. EKS
+         * clusters outside mock mode, privileged CodeBuild builds and privileged EC2 instances are
+         * refused too. The per-service allow switches stop taking effect. Env var:
+         * {@code FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY}.
+         */
+        @WithDefault("false")
+        boolean restrictedContainerPolicy();
+
+        /**
          * The host address a container port Floci publishes binds when its caller names none, an IP
          * address. Unset, the default, follows Floci's own API listener: {@code 127.0.0.1} when Floci
          * listens on loopback or, in a container, when its own port is published on loopback only or

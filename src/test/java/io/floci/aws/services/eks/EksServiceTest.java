@@ -864,6 +864,51 @@ class EksServiceTest {
     }
 
     @Test
+    void theRestrictedContainerPolicyRefusesAClusterBackedByAPrivilegedContainer() {
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        EksService service = new EksService(storageFactory, restrictedConfig(false), regionResolver, clusterManager,
+                ec2Service, new EksOidcService(storageFactory, JacksonConfig.jsonMapper()),
+                mock(EksAccessEntryService.class), mock(EksPodIdentityAssociationService.class));
+        CreateClusterRequest request = new CreateClusterRequest();
+        request.setName("restricted");
+        request.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.createCluster(request));
+
+        assertEquals("InvalidRequestException", failure.getErrorCode());
+        assertEquals(400, failure.getHttpStatus());
+        assertEquals("A cluster backed by a privileged k3s container (floci.services.eks.mock is off) is refused"
+                + " under floci.docker.restricted-container-policy (FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY).",
+                failure.getMessage());
+        verify(clusterManager, never()).tryStartCluster(any());
+        verify(clusterManager, never()).startCluster(any());
+        assertThrows(AwsException.class, () -> service.describeCluster("restricted"));
+    }
+
+    @Test
+    void theRestrictedContainerPolicyKeepsMockClusters() {
+        EksService service = new EksService(storageFactory, restrictedConfig(true), regionResolver, null,
+                ec2Service, new EksOidcService(storageFactory, JacksonConfig.jsonMapper()),
+                mock(EksAccessEntryService.class), mock(EksPodIdentityAssociationService.class));
+        CreateClusterRequest request = new CreateClusterRequest();
+        request.setName("restricted-mock");
+        request.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
+
+        Cluster cluster = service.createCluster(request);
+
+        assertEquals("restricted-mock", cluster.getName());
+    }
+
+    private EmulatorConfig restrictedConfig(boolean mock) {
+        EmulatorConfig base = testConfig(mock);
+        EmulatorConfig.DockerConfig docker = proxy(EmulatorConfig.DockerConfig.class,
+                (proxy, method, args) -> "restrictedContainerPolicy".equals(method.getName())
+                        ? Boolean.TRUE : defaultValue(method));
+        return proxy(EmulatorConfig.class, (proxy, method, args) -> "docker".equals(method.getName())
+                ? docker : method.invoke(base, args));
+    }
+
+    @Test
     void aCreateWhoseEntryCleanupFailsTooKeepsTheCreatesError() {
         EksAccessEntryService accessEntries = mock(EksAccessEntryService.class);
         doThrow(new IllegalStateException("entry write failed")).when(accessEntries).ensureAutoModeNodeEntry(any(), any());

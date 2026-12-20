@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.docker.RestrictedContainerPolicy;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.model.Build;
@@ -711,10 +712,15 @@ public class CodeBuildService {
      * {@code floci.services.codebuild.allow-privileged-containers}.
      */
     private void refusePrivilegedUnlessAllowed(ProjectEnvironment buildEnvironment) {
+        boolean privileged = buildEnvironment != null && Boolean.TRUE.equals(buildEnvironment.getPrivilegedMode());
+        if (privileged && RestrictedContainerPolicy.enabled(config)) {
+            throw new AwsException("InvalidInputException",
+                    RestrictedContainerPolicy.refusal("Privileged mode"), 400);
+        }
         if (config.services().codebuild().allowPrivilegedContainers()) {
             return;
         }
-        if (buildEnvironment != null && Boolean.TRUE.equals(buildEnvironment.getPrivilegedMode())) {
+        if (privileged) {
             throw new AwsException("InvalidInputException",
                     "Privileged mode requires floci.services.codebuild.allow-privileged-containers"
                             + " (FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);

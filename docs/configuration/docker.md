@@ -84,6 +84,30 @@ The entrypoint needs to start as root to read the socket's group and to honour t
 
     - Publish Floci's port on loopback only, as [Network Exposure](environment-variables.md#network-exposure) describes. The ports Floci publishes for the containers it starts then stay on loopback too: see [Published Port Address](#published-port-address).
     - Run only code you would run as root on that machine, or mount the socket of a daemon that is not root: see [Running on Rootless Docker](#running-on-rootless-docker).
+    - When the containers Floci starts run code you do not trust, turn on the [Restricted Container Policy](#restricted-container-policy).
+
+## Restricted Container Policy
+
+Floci starts containers for whoever calls its API, so a caller can ask for one with host-level reach. The restricted container policy refuses those requests, whatever each service's own allow switch says. It covers containers a caller defines, not Floci's own helper containers, and it does not change containers created before it was turned on, so turn it on before starting workloads. It is off by default:
+
+```yaml
+floci:
+  docker:
+    restricted-container-policy: true
+```
+
+Environment variable: `FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY`
+
+With the policy on:
+
+- ECS refuses a task definition asking for `privileged`, `networkMode: host`, `pidMode: host`, `ipcMode: host`, any `linuxParameters.capabilities.add`, or any `linuxParameters.devices`, with a `ClientException`. `RegisterTaskDefinition` refuses it, and in Docker mode `RunTask` and `StartTask` refuse one registered before the policy was on. `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` no longer applies.
+- An ECS host volume must sit under `FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS` as written, and no existing path component below its root may be a symbolic link. Floci must see each root at the same path as the Docker host does, so mount it into Floci's container at that path: a root Floci cannot see refuses every host volume under it. `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` no longer applies.
+- EKS refuses `CreateCluster` with an `InvalidRequestException` unless `FLOCI_SERVICES_EKS_MOCK` is on, because a real cluster runs a privileged k3s container.
+- CodeBuild refuses a build with `privilegedMode`, and EC2 refuses an image that boots systemd or a kubelet and runs every instance container unprivileged. `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` and `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` no longer apply.
+- Lambda is unchanged: no function setting can make a Lambda container privileged, join a host namespace, or add a capability or device; its Docker flags come from `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS`. A hot-reload `S3Key` mounts a host directory read-only only when the operator sets `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED` and lists the directory in `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`, which this policy leaves to those switches.
+
+!!! warning "A writable root can still race the check"
+    Floci checks a host path, then asks Docker to mount it, and Docker resolves the path again on its own host. A running task that can write under a host-volume root can swap a directory for a symbolic link between the two steps. Mount a root read-only into tasks, or keep the directories they can write out of `FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS`, to close that window.
 
 ## Connection Pool
 
@@ -569,6 +593,7 @@ caller keeps its existing failure handling after retries are exhausted.
 |---|---|---|
 | `FLOCI_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket |
 | `FLOCI_DOCKER_ALLOW_SSH_HOST` | `false` | Allow an `ssh://` Docker host (off by default because each Docker connection runs an `ssh` process; refused at startup until enabled) |
+| `FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY` | `false` | Refuse any request that would start a caller-defined container with host-level reach. See [Restricted Container Policy](#restricted-container-policy) |
 | `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` | _(unset)_ | Host address container ports Floci publishes bind; unset follows Floci's own listener. See [Published Port Address](#published-port-address) |
 | `FLOCI_DOCKER_DOCKER_CONFIG_PATH` | _(unset)_ | Path to directory containing Docker's `config.json` |
 | `FLOCI_DOCKER_MAX_CONNECTIONS` | `1024` | Connection pool size for Floci's short Docker calls |

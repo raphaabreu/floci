@@ -3,11 +3,14 @@ package io.floci.aws.services.ecs.container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.DockerClientProducer;
+import io.floci.aws.core.common.docker.RestrictedContainerPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -103,6 +106,11 @@ public class HostVolumePolicy {
         }
 
         EmulatorConfig.EcsServiceConfig ecsConfig = config.services().ecs();
+        if (RestrictedContainerPolicy.enabled(config)) {
+            validateUnderRestrictedPolicy(normalized, ecsConfig.hostVolumeRoots().orElse(List.of()),
+                    field, sourcePath);
+            return;
+        }
         if (ecsConfig.allowUnsafeHostVolumes()) {
             return;
         }
@@ -124,6 +132,50 @@ public class HostVolumePolicy {
         }
         throw new AwsException("InvalidParameterException",
                 field + " is not within an approved host-volume root: " + sourcePath, 400);
+    }
+
+    /**
+     * Under {@link RestrictedContainerPolicy} the path must sit under a root as written, the root must be a
+     * directory Floci sees at that path, and no existing component below it may be a symbolic link: Docker
+     * resolves a bind source on its own host, so a link a task planted under the root would mount whatever
+     * it points at.
+     */
+    private static void validateUnderRestrictedPolicy(Path normalized, List<String> roots, String field,
+                                                      String sourcePath) {
+        for (String root : roots) {
+            Path rootPath = Path.of(root).normalize();
+            if (normalized.startsWith(rootPath)) {
+                if (!Files.isDirectory(rootPath)) {
+                    throw new AwsException("InvalidParameterException", RestrictedContainerPolicy.refusal(
+                            field + " under " + rootPath + " (a host-volume root Floci cannot see at that path)"), 400);
+                }
+                refuseSymbolicLinkBelow(rootPath, normalized, field, sourcePath);
+                return;
+            }
+        }
+        throw new AwsException("InvalidParameterException", RestrictedContainerPolicy.refusal(
+                field + " outside floci.services.ecs.host-volume-roots (" + sourcePath + ")"), 400);
+    }
+
+    private static void refuseSymbolicLinkBelow(Path root, Path normalized, String field, String sourcePath) {
+        if (normalized.equals(root)) {
+            return;
+        }
+        Path current = root;
+        for (Path segment : root.relativize(normalized)) {
+            current = current.resolve(segment);
+            if (Files.isSymbolicLink(current)) {
+                throw new AwsException("InvalidParameterException", RestrictedContainerPolicy.refusal(
+                        field + " through the symbolic link " + current + " (" + sourcePath + ")"), 400);
+            }
+            if (Files.notExists(current, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+                throw new AwsException("InvalidParameterException", RestrictedContainerPolicy.refusal(
+                        field + " through " + current + " (Floci cannot inspect it: " + sourcePath + ")"), 400);
+            }
+        }
     }
 
     /**

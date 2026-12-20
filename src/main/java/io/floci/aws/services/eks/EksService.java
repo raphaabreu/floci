@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
+import io.floci.aws.core.common.docker.RestrictedContainerPolicy;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -855,6 +856,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                     "Value '" + name + "' at 'name' failed to satisfy constraint: Member must "
                             + "satisfy regular expression pattern: ^" + CLUSTER_NAME_REGEX + "$",
                     400);
+        }
+        if (!config.services().eks().mock() && RestrictedContainerPolicy.enabled(config)) {
+            throw new AwsException("InvalidRequestException", RestrictedContainerPolicy.refusal(
+                    "A cluster backed by a privileged k3s container (floci.services.eks.mock is off)"), 400);
         }
         String token = request.getClientRequestToken();
         if (token == null) {

@@ -7212,6 +7212,29 @@ class Ec2ServiceTest {
                 any(), any(), any());
     }
 
+    @Test
+    void theRestrictedContainerPolicyRefusesASystemdImageTheOperatorAllows() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        EmulatorConfig config = mockConfig(false);
+        when(config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
+        EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
+        when(docker.restrictedContainerPolicy()).thenReturn(true);
+        when(config.docker()).thenReturn(docker);
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog();
+        Ec2Service service = new Ec2Service(config, containerManager, mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(catalog), catalog, new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.runInstances("us-east-1", "ami-ubuntu2404-cloud", "t4g.medium", 1, 1,
+                        null, List.of(), null, null, List.of(), null, null));
+
+        assertEquals("UnsupportedOperation", error.getErrorCode());
+        assertEquals("Image ami-ubuntu2404-cloud, which boots systemd or a kubelet in a privileged instance"
+                + " container, is refused under floci.docker.restricted-container-policy"
+                + " (FLOCI_DOCKER_RESTRICTED_CONTAINER_POLICY).", error.getMessage());
+        verifyNoInteractions(containerManager);
+    }
+
     // Catches: an image that registers a kubelet without booting systemd launched without the opt-in, since only
     // the systemd half of the check would then reach RunInstances.
     @Test
