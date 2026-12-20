@@ -38,6 +38,7 @@ import io.floci.aws.services.cognito.model.ManagedLoginBranding;
 import io.floci.aws.services.cognito.model.ResourceServer;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
 import io.floci.aws.services.cognito.model.RevokedTokenInfo;
+import io.floci.aws.services.cognito.model.RiskConfiguration;
 import io.floci.aws.services.cognito.model.SmsMfaSettings;
 import io.floci.aws.services.cognito.model.SoftwareTokenMfaSettings;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -143,6 +144,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final int EVENT_ID_MAX_LENGTH = 50;
     private static final Pattern FEEDBACK_TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9-_=.]+");
     private static final List<String> FEEDBACK_VALUES = List.of("Invalid", "Valid");
+    private static final List<String> EVENT_FILTERS = List.of("SIGN_IN", "PASSWORD_CHANGE", "SIGN_UP");
+    private static final List<String> COMPROMISED_CREDENTIALS_EVENT_ACTIONS = List.of("BLOCK", "NO_ACTION");
+    private static final List<String> ACCOUNT_TAKEOVER_EVENT_ACTIONS =
+            List.of("BLOCK", "MFA_IF_CONFIGURED", "MFA_REQUIRED", "NO_ACTION");
     private static final int MAX_DEVICES_PAGE = 60;
     private static final Pattern PAGINATION_TOKEN_PATTERN = Pattern.compile("[\\S]+");
     /**
@@ -1042,6 +1047,176 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                             + "'webAuthnConfiguration.factorConfiguration' failed to satisfy constraint: Member "
                             + "must satisfy enum value set: [SINGLE_FACTOR, MULTI_FACTOR_WITH_USER_VERIFICATION]");
         }
+    }
+
+    // ──────────────────────────── Risk configuration ────────────────────────────
+
+    /**
+     * SetRiskConfiguration: stores the threat-protection configuration at pool scope, or at one app
+     * client's scope when {@code clientId} is given. A request carrying no configuration clears that
+     * scope, which is how the delete an infrastructure tool issues resets it.
+     *
+     * @return the stored configuration, or null when the request cleared the scope
+     */
+    public @Nullable RiskConfiguration setRiskConfiguration(String userPoolId, String clientId,
+            Map<String, Object> compromisedCredentialsRiskConfiguration,
+            Map<String, Object> accountTakeoverRiskConfiguration,
+            Map<String, Object> riskExceptionConfiguration) {
+        requireUserPoolId(userPoolId);
+        validateRiskConfiguration(compromisedCredentialsRiskConfiguration, accountTakeoverRiskConfiguration);
+        RiskConfiguration configuration = null;
+        if (compromisedCredentialsRiskConfiguration != null
+                || accountTakeoverRiskConfiguration != null
+                || riskExceptionConfiguration != null) {
+            configuration = new RiskConfiguration();
+            configuration.setCompromisedCredentialsRiskConfiguration(compromisedCredentialsRiskConfiguration);
+            configuration.setAccountTakeoverRiskConfiguration(accountTakeoverRiskConfiguration);
+            configuration.setRiskExceptionConfiguration(riskExceptionConfiguration);
+            configuration.setLastModifiedDate(clock.millis() / 1000L);
+        }
+        synchronized (poolLock(userPoolId)) {
+            if (clientId != null) {
+                UserPoolClient client = copyOf(describeUserPoolClient(userPoolId, clientId));
+                client.setRiskConfiguration(configuration);
+                clientStore.put(clientId, client);
+            } else {
+                UserPool pool = MAPPER.convertValue(describeUserPool(userPoolId), UserPool.class);
+                pool.setRiskConfiguration(configuration);
+                poolStore.put(userPoolId, pool);
+            }
+        }
+        return configuration;
+    }
+
+    /**
+     * DescribeRiskConfiguration: the stored configuration for the pool, or for the app client when
+     * {@code clientId} is given, or null when that scope has none. The scopes are separate: a client
+     * without its own configuration reports none, not the pool's.
+     */
+    public @Nullable RiskConfiguration describeRiskConfiguration(String userPoolId, String clientId) {
+        requireUserPoolId(userPoolId);
+        if (clientId != null) {
+            return describeUserPoolClient(userPoolId, clientId).getRiskConfiguration();
+        }
+        return describeUserPool(userPoolId).getRiskConfiguration();
+    }
+
+    private static void requireUserPoolId(String userPoolId) {
+        if (userPoolId == null) {
+            throw validationError(SmithyValidationErrors.notNull("userPoolId"));
+        }
+    }
+
+    private static void validateRiskConfiguration(Map<String, Object> compromisedCredentialsRiskConfiguration,
+                                                  Map<String, Object> accountTakeoverRiskConfiguration) {
+        if (compromisedCredentialsRiskConfiguration != null) {
+            validateCompromisedCredentialsRiskConfiguration(compromisedCredentialsRiskConfiguration);
+        }
+        if (accountTakeoverRiskConfiguration != null) {
+            validateAccountTakeoverRiskConfiguration(accountTakeoverRiskConfiguration);
+        }
+    }
+
+    private static void validateCompromisedCredentialsRiskConfiguration(Map<String, Object> configuration) {
+        Object eventFilter = configuration.get("EventFilter");
+        if (eventFilter != null) {
+            if (!(eventFilter instanceof List<?> filters)) {
+                throw validationError("Value at 'compromisedCredentialsRiskConfiguration.eventFilter' failed "
+                        + "to satisfy constraint: Member must be a list");
+            }
+            List<String> values = new ArrayList<>();
+            for (Object filter : filters) {
+                values.add(String.valueOf(filter));
+            }
+            if (!EVENT_FILTERS.containsAll(values)) {
+                throw validationError(SmithyValidationErrors.notAllInEnum(
+                        values, "compromisedCredentialsRiskConfiguration.eventFilter", EVENT_FILTERS));
+            }
+        }
+        Map<String, Object> actions = riskStructure(configuration.get("Actions"));
+        if (actions == null) {
+            throw validationError(SmithyValidationErrors.notNull(
+                    "compromisedCredentialsRiskConfiguration.actions"));
+        }
+        requireRiskEnum(actions.get("EventAction"),
+                "compromisedCredentialsRiskConfiguration.actions.eventAction",
+                COMPROMISED_CREDENTIALS_EVENT_ACTIONS);
+    }
+
+    private static void validateAccountTakeoverRiskConfiguration(Map<String, Object> configuration) {
+        Map<String, Object> actions = riskStructure(configuration.get("Actions"));
+        if (actions == null) {
+            throw validationError(SmithyValidationErrors.notNull("accountTakeoverRiskConfiguration.actions"));
+        }
+        validateAccountTakeoverAction(actions.get("LowAction"),
+                "accountTakeoverRiskConfiguration.actions.lowAction");
+        validateAccountTakeoverAction(actions.get("MediumAction"),
+                "accountTakeoverRiskConfiguration.actions.mediumAction");
+        validateAccountTakeoverAction(actions.get("HighAction"),
+                "accountTakeoverRiskConfiguration.actions.highAction");
+        Map<String, Object> notifyConfiguration = riskStructure(configuration.get("NotifyConfiguration"));
+        if (notifyConfiguration != null) {
+            if (notifyConfiguration.get("SourceArn") == null) {
+                throw validationError(SmithyValidationErrors.notNull(
+                        "accountTakeoverRiskConfiguration.notifyConfiguration.sourceArn"));
+            }
+            validateNotifyEmail(notifyConfiguration.get("BlockEmail"),
+                    "accountTakeoverRiskConfiguration.notifyConfiguration.blockEmail");
+            validateNotifyEmail(notifyConfiguration.get("NoActionEmail"),
+                    "accountTakeoverRiskConfiguration.notifyConfiguration.noActionEmail");
+            validateNotifyEmail(notifyConfiguration.get("MfaEmail"),
+                    "accountTakeoverRiskConfiguration.notifyConfiguration.mfaEmail");
+        }
+    }
+
+    private static void validateAccountTakeoverAction(Object value, String path) {
+        if (value == null) {
+            return;
+        }
+        Map<String, Object> action = riskStructure(value);
+        if (action == null) {
+            throw validationError(SmithyValidationErrors.notNull(path));
+        }
+        Object notify = action.get("Notify");
+        if (notify == null) {
+            throw validationError(SmithyValidationErrors.notNull(path + ".notify"));
+        }
+        if (!(notify instanceof Boolean)) {
+            throw validationError("Value '" + notify + "' at '" + path
+                    + ".notify' failed to satisfy constraint: Member must be a boolean");
+        }
+        requireRiskEnum(action.get("EventAction"), path + ".eventAction", ACCOUNT_TAKEOVER_EVENT_ACTIONS);
+    }
+
+    private static void validateNotifyEmail(Object value, String path) {
+        if (value == null) {
+            return;
+        }
+        Map<String, Object> email = riskStructure(value);
+        if (email == null) {
+            throw validationError(SmithyValidationErrors.notNull(path));
+        }
+        if (email.get("Subject") == null) {
+            throw validationError(SmithyValidationErrors.notNull(path + ".subject"));
+        }
+    }
+
+    private static void requireRiskEnum(Object value, String path, List<String> allowed) {
+        if (value == null) {
+            throw validationError(SmithyValidationErrors.notNull(path));
+        }
+        if (!(value instanceof String text) || !allowed.contains(text)) {
+            throw validationError(SmithyValidationErrors.notInEnum(String.valueOf(value), path, allowed));
+        }
+    }
+
+    private static @Nullable Map<String, Object> riskStructure(Object value) {
+        if (!(value instanceof Map<?, ?> map)) {
+            return null;
+        }
+        Map<String, Object> structure = new LinkedHashMap<>();
+        map.forEach((key, member) -> structure.put(String.valueOf(key), member));
+        return structure;
     }
 
     public List<UserPool> listUserPools() {

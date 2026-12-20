@@ -18,6 +18,7 @@ import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.ResourceServer;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
 import io.floci.aws.services.cognito.model.RevokedTokenInfo;
+import io.floci.aws.services.cognito.model.RiskConfiguration;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
@@ -160,6 +161,119 @@ class CognitoServiceTest {
         assertEquals("InvalidParameterException", error.getErrorCode());
         assertTrue(error.getMessage().contains("Attribute does not exist in the schema"));
         assertFalse(service.adminGetUser(pool.getId(), "alice").getAttributes().containsKey("custom:undeclared"));
+    }
+
+    @Test
+    void riskConfigurationIsStoredPerPoolAndPerClientAndClearedByARequestWithNoConfiguration() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "risk-configuration"), "us-east-1");
+        UserPoolClient client = service.createUserPoolClient(pool.getId(), "app", false, false, List.of(), List.of());
+        Map<String, Object> compromised = Map.of(
+                "EventFilter", List.of("SIGN_IN"),
+                "Actions", Map.of("EventAction", "BLOCK"));
+        Map<String, Object> accountTakeover = Map.of(
+                "Actions", Map.of("LowAction", Map.of("Notify", false, "EventAction", "NO_ACTION")));
+
+        RiskConfiguration set = service.setRiskConfiguration(pool.getId(), null, compromised, accountTakeover, null);
+        assertEquals(compromised, set.getCompromisedCredentialsRiskConfiguration());
+        assertEquals(accountTakeover, set.getAccountTakeoverRiskConfiguration());
+        assertNull(set.getRiskExceptionConfiguration());
+        assertTrue(set.getLastModifiedDate() > 0);
+        RiskConfiguration describedPool = service.describeRiskConfiguration(pool.getId(), null);
+        assertEquals(compromised, describedPool.getCompromisedCredentialsRiskConfiguration());
+        assertEquals(accountTakeover, describedPool.getAccountTakeoverRiskConfiguration());
+        assertEquals(set.getLastModifiedDate(), describedPool.getLastModifiedDate());
+
+        // The client scope is separate: it holds nothing of the pool's configuration until it has its own.
+        assertNull(service.describeRiskConfiguration(pool.getId(), client.getClientId()));
+
+        Map<String, Object> riskException = Map.of("BlockedIPRangeList", List.of("203.0.113.0/24"));
+        service.setRiskConfiguration(pool.getId(), client.getClientId(), null, null, riskException);
+        RiskConfiguration describedClient = service.describeRiskConfiguration(pool.getId(), client.getClientId());
+        assertEquals(riskException, describedClient.getRiskExceptionConfiguration());
+        assertNull(describedClient.getCompromisedCredentialsRiskConfiguration());
+        assertEquals(compromised, service.describeRiskConfiguration(pool.getId(), null)
+                .getCompromisedCredentialsRiskConfiguration());
+
+        assertNull(service.setRiskConfiguration(pool.getId(), client.getClientId(), null, null, null));
+        assertNull(service.describeRiskConfiguration(pool.getId(), client.getClientId()));
+        assertEquals(compromised, service.describeRiskConfiguration(pool.getId(), null)
+                .getCompromisedCredentialsRiskConfiguration());
+
+        service.setRiskConfiguration(pool.getId(), null, null, null, null);
+        assertNull(service.describeRiskConfiguration(pool.getId(), null));
+    }
+
+    @Test
+    void riskConfigurationRefusesAnUnknownPoolOrClient() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "risk-configuration-errors"), "us-east-1");
+
+        AwsException unknownPool = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration("us-east-1_nosuchpool", null, null, null, null));
+        assertEquals("ResourceNotFoundException", unknownPool.getErrorCode());
+        AwsException describedUnknownPool = assertThrows(AwsException.class,
+                () -> service.describeRiskConfiguration("us-east-1_nosuchpool", null));
+        assertEquals("ResourceNotFoundException", describedUnknownPool.getErrorCode());
+        AwsException unknownClient = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration(pool.getId(), "nosuchclient", null, null, null));
+        assertEquals("ResourceNotFoundException", unknownClient.getErrorCode());
+        AwsException describedUnknownClient = assertThrows(AwsException.class,
+                () -> service.describeRiskConfiguration(pool.getId(), "nosuchclient"));
+        assertEquals("ResourceNotFoundException", describedUnknownClient.getErrorCode());
+    }
+
+    @Test
+    void riskConfigurationRejectsModelViolationsWithInvalidParameterAndStoresNothing() {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "risk-configuration-validation"), "us-east-1");
+
+        AwsException missingActions = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration(pool.getId(), null, Map.of(), null, null));
+        assertEquals("InvalidParameterException", missingActions.getErrorCode());
+        assertTrue(missingActions.getMessage().contains(
+                "Value null at 'compromisedCredentialsRiskConfiguration.actions' failed to satisfy constraint: "
+                        + "Member must not be null"), missingActions.getMessage());
+
+        AwsException eventAction = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration(pool.getId(), null,
+                        Map.of("Actions", Map.of("EventAction", "IGNORE")), null, null));
+        assertEquals("InvalidParameterException", eventAction.getErrorCode());
+        assertTrue(eventAction.getMessage().contains(
+                "Member must satisfy enum value set: [BLOCK, NO_ACTION]"), eventAction.getMessage());
+
+        AwsException eventFilter = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration(pool.getId(), null,
+                        Map.of("EventFilter", List.of("SIGN_IN", "FORGOT_PASSWORD"),
+                                "Actions", Map.of("EventAction", "BLOCK")), null, null));
+        assertEquals("InvalidParameterException", eventFilter.getErrorCode());
+        assertTrue(eventFilter.getMessage().contains(
+                "Member must satisfy enum value set: [SIGN_IN, PASSWORD_CHANGE, SIGN_UP]"), eventFilter.getMessage());
+
+        AwsException notifyNotBoolean = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration(pool.getId(), null, null,
+                        Map.of("Actions", Map.of("HighAction", Map.of("Notify", "yes", "EventAction", "BLOCK"))),
+                        null));
+        assertEquals("InvalidParameterException", notifyNotBoolean.getErrorCode());
+        assertTrue(notifyNotBoolean.getMessage().contains(
+                "Value 'yes' at 'accountTakeoverRiskConfiguration.actions.highAction.notify' failed to satisfy "
+                        + "constraint: Member must be a boolean"), notifyNotBoolean.getMessage());
+
+        AwsException notifyMissing = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration(pool.getId(), null, null,
+                        Map.of("Actions", Map.of("MediumAction", Map.of("EventAction", "BLOCK"))), null));
+        assertEquals("InvalidParameterException", notifyMissing.getErrorCode());
+        assertTrue(notifyMissing.getMessage().contains(
+                "Value null at 'accountTakeoverRiskConfiguration.actions.mediumAction.notify' failed to satisfy "
+                        + "constraint: Member must not be null"), notifyMissing.getMessage());
+
+        AwsException accountTakeoverAction = assertThrows(AwsException.class,
+                () -> service.setRiskConfiguration(pool.getId(), null, null,
+                        Map.of("Actions", Map.of("LowAction", Map.of("Notify", true, "EventAction", "ALLOW"))),
+                        null));
+        assertEquals("InvalidParameterException", accountTakeoverAction.getErrorCode());
+        assertTrue(accountTakeoverAction.getMessage().contains(
+                "Member must satisfy enum value set: [BLOCK, MFA_IF_CONFIGURED, MFA_REQUIRED, NO_ACTION]"),
+                accountTakeoverAction.getMessage());
+
+        assertNull(service.describeRiskConfiguration(pool.getId(), null));
     }
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
