@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -61,7 +62,8 @@ class CloudFrontConnectionGroupServiceTest {
         when(servicesConfig.cloudfront()).thenReturn(cloudFrontConfig);
         when(cloudFrontConfig.domainSuffix()).thenReturn(Optional.empty());
 
-        return new CloudFrontService(storageFactory, config, new RegionResolver("us-east-1", ACCOUNT));
+        return new CloudFrontService(storageFactory, config, new RegionResolver("us-east-1", ACCOUNT),
+                mock(TlsCertificateManager.class));
     }
 
     private Distribution distributionWithConnectionMode(String connectionMode) {

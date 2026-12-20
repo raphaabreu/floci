@@ -440,7 +440,9 @@ These operations store what they are given and return it, so code that manages t
 - CNAME aliases are globally unique. `AssociateAlias` atomically transfers an alias from its current
   owner to the target distribution, except a domain a distribution tenant holds, which is refused
   with `CNAMEAlreadyExists`. Exact aliases take precedence over the most-specific matching
-  wildcard alias.
+  wildcard alias. With [TLS](../configuration/tls.md) on, the server certificate also covers each
+  alias and tenant domain under a local suffix as soon as it is given to the distribution, the
+  tenant or `AssociateAlias`, so a client that verifies the name accepts the connection.
 - Viewer requests addressed to an enabled distribution's generated domain or alias are routed to the
   matching S3 or custom origin when the matched cache behavior's `AllowedMethods` includes the
   method; any other method returns 403 `Invalid method.`. A behavior without `AllowedMethods` allows
