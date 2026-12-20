@@ -216,6 +216,67 @@ class CognitoMessageMfaIntegrationTest {
     }
 
     @Test
+    void createAndDescribeUserPoolOmitSmsConfigurationUntilItIsSet() throws Exception {
+        JsonNode created = cognitoJson("CreateUserPool", """
+                {"PoolName":"NoSmsConfigurationPool"}
+                """).path("UserPool");
+        String poolId = created.path("Id").asString();
+        try {
+            assertTrue(created.path("SmsConfiguration").isMissingNode());
+            cognitoAction("DescribeUserPool", """
+                    {"UserPoolId":"%s"}
+                    """.formatted(poolId))
+                    .then().statusCode(200)
+                    .body("UserPool", not(hasKey("SmsConfiguration")));
+            cognitoAction("GetUserPoolMfaConfig", """
+                    {"UserPoolId":"%s"}
+                    """.formatted(poolId))
+                    .then().statusCode(200)
+                    .body("$", not(hasKey("SmsMfaConfiguration")));
+
+            cognitoAction("UpdateUserPool", """
+                    {"UserPoolId":"%s",
+                     "SmsConfiguration":{"SnsCallerArn":"arn:aws:iam::000000000000:role/test-pool-sms","ExternalId":"test-pool"}}
+                    """.formatted(poolId))
+                    .then().statusCode(200)
+                    .body("UserPool.SmsConfiguration.SnsCallerArn", equalTo("arn:aws:iam::000000000000:role/test-pool-sms"))
+                    .body("UserPool.SmsConfiguration.ExternalId", equalTo("test-pool"));
+
+            cognitoAction("DescribeUserPool", """
+                    {"UserPoolId":"%s"}
+                    """.formatted(poolId))
+                    .then().statusCode(200)
+                    .body("UserPool.SmsConfiguration.SnsCallerArn", equalTo("arn:aws:iam::000000000000:role/test-pool-sms"))
+                    .body("UserPool.SmsConfiguration.ExternalId", equalTo("test-pool"));
+        } finally {
+            cognitoAction("DeleteUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").then().statusCode(200);
+        }
+    }
+
+    @Test
+    void createUserPoolReturnsTheSmsConfigurationItWasGiven() throws Exception {
+        JsonNode created = cognitoJson("CreateUserPool", """
+                {"PoolName":"SmsConfigurationCreatePool",
+                 "SmsConfiguration":{"SnsCallerArn":"arn:aws:iam::000000000000:role/test-pool-sms","ExternalId":"test-pool"}}
+                """).path("UserPool");
+        String poolId = created.path("Id").asString();
+        try {
+            assertEquals("arn:aws:iam::000000000000:role/test-pool-sms",
+                    created.path("SmsConfiguration").path("SnsCallerArn").asString());
+            assertEquals("test-pool", created.path("SmsConfiguration").path("ExternalId").asString());
+
+            JsonNode described = cognitoJson("DescribeUserPool", """
+                    {"UserPoolId":"%s"}
+                    """.formatted(poolId)).path("UserPool");
+            assertEquals("arn:aws:iam::000000000000:role/test-pool-sms",
+                    described.path("SmsConfiguration").path("SnsCallerArn").asString());
+            assertEquals("test-pool", described.path("SmsConfiguration").path("ExternalId").asString());
+        } finally {
+            cognitoAction("DeleteUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").then().statusCode(200);
+        }
+    }
+
+    @Test
     void emailMfaConfigurationAlsoCarriesTheEmailSignInCode() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"EmailSignInTemplatePool","UserPoolTier":"ESSENTIALS",

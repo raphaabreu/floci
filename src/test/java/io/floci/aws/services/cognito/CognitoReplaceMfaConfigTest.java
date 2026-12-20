@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -66,6 +67,16 @@ class CognitoReplaceMfaConfigTest {
 
         service.replaceUserPoolMfaConfig(poolId, "OFF", null, null, null);
         assertNull(service.describeUserPool(poolId).getSmsMfaConfiguration());
+    }
+
+    @Test
+    void smsThatIsNotGivenKeepsItsMessageWithoutAnEmptySmsConfiguration() {
+        service.replaceUserPoolMfaConfig(poolId, "OPTIONAL", true, Map.of("SmsAuthenticationMessage", "{####}"), null);
+
+        service.replaceUserPoolMfaConfig(poolId, "OPTIONAL", true, null, null);
+        Map<String, Object> smsMfa = service.describeUserPool(poolId).getSmsMfaConfiguration();
+        assertEquals("{####}", smsMfa.get("SmsAuthenticationMessage"));
+        assertFalse(smsMfa.containsKey("SmsConfiguration"));
     }
 
     @Test

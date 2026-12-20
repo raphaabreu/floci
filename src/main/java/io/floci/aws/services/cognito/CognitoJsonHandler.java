@@ -290,7 +290,12 @@ public class CognitoJsonHandler {
         }
         response.put("MfaConfiguration", pool.getMfaConfiguration());
         if (pool.getSmsMfaConfiguration() != null) {
-            response.set("SmsMfaConfiguration", objectMapper.valueToTree(pool.getSmsMfaConfiguration()));
+            Map<String, Object> smsMfaConfiguration = new LinkedHashMap<>(pool.getSmsMfaConfiguration());
+            if (smsMfaConfiguration.get("SmsConfiguration") instanceof Map<?, ?> smsConfiguration
+                    && smsConfiguration.isEmpty()) {
+                smsMfaConfiguration.remove("SmsConfiguration");
+            }
+            response.set("SmsMfaConfiguration", objectMapper.valueToTree(smsMfaConfiguration));
         }
         if (pool.getEmailMfaConfiguration() != null) {
             response.set("EmailMfaConfiguration", objectMapper.valueToTree(pool.getEmailMfaConfiguration()));
@@ -1301,7 +1306,11 @@ public class CognitoJsonHandler {
                 ? new HashMap<>(p.getEmailConfiguration()) : new HashMap<>();
         emailConfig.putIfAbsent("EmailSendingAccount", "COGNITO_DEFAULT");
         node.set("EmailConfiguration", objectMapper.valueToTree(emailConfig));
-        node.set("SmsConfiguration", objectMapper.valueToTree(p.getSmsConfiguration() != null ? p.getSmsConfiguration() : new HashMap<>()));
+        // SnsCallerArn is required inside SmsConfiguration, so an unset pool omits the member
+        // rather than answering an empty object.
+        if (p.getSmsConfiguration() != null && !p.getSmsConfiguration().isEmpty()) {
+            node.set("SmsConfiguration", objectMapper.valueToTree(p.getSmsConfiguration()));
+        }
         node.set("UserPoolTags", objectMapper.valueToTree(p.getUserPoolTags() != null ? p.getUserPoolTags() : new HashMap<>()));
         node.set("AdminCreateUserConfig", objectMapper.valueToTree(p.getAdminCreateUserConfig() != null ? p.getAdminCreateUserConfig() : new HashMap<>()));
         // Same reasoning as DeviceConfiguration above: an unconfigured pool omits the
