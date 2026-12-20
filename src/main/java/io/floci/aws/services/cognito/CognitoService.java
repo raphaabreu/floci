@@ -939,7 +939,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 if (pool.getSmsAuthenticationMessage() != null) {
                     smsMfaConfiguration.put("SmsAuthenticationMessage", pool.getSmsAuthenticationMessage());
                 }
-                if (pool.getSmsConfiguration() != null) {
+                if (pool.getSmsConfiguration() != null && !pool.getSmsConfiguration().isEmpty()) {
                     smsMfaConfiguration.put("SmsConfiguration", pool.getSmsConfiguration());
                 }
             }

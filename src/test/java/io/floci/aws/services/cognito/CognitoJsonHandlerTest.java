@@ -202,6 +202,80 @@ class CognitoJsonHandlerTest {
     }
 
     @Test
+    void createDescribeAndUpdateUserPoolOmitSmsConfigurationWhenItIsNotSet() {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("PoolName", "no-sms-pool");
+
+        JsonNode createdPool = ((JsonNode) handler.handle("CreateUserPool", request, "us-east-1").getEntity())
+                .get("UserPool");
+        assertFalse(createdPool.has("SmsConfiguration"));
+
+        ObjectNode poolRequest = mapper.createObjectNode();
+        poolRequest.put("UserPoolId", createdPool.get("Id").asString());
+
+        JsonNode describedPool = ((JsonNode) handler.handle("DescribeUserPool", poolRequest, "us-east-1").getEntity())
+                .get("UserPool");
+        assertFalse(describedPool.has("SmsConfiguration"));
+
+        JsonNode updatedPool = ((JsonNode) handler.handle("UpdateUserPool", poolRequest, "us-east-1").getEntity())
+                .get("UserPool");
+        assertFalse(updatedPool.has("SmsConfiguration"));
+
+        JsonNode mfaConfig = (JsonNode) handler.handle("GetUserPoolMfaConfig", poolRequest, "us-east-1").getEntity();
+        assertFalse(mfaConfig.has("SmsMfaConfiguration"));
+    }
+
+    @Test
+    void createAndDescribeUserPoolReturnTheConfiguredSmsConfiguration() {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("PoolName", "sms-pool");
+        ObjectNode smsConfiguration = request.putObject("SmsConfiguration");
+        smsConfiguration.put("SnsCallerArn", "arn:aws:iam::000000000000:role/test-pool-sms");
+        smsConfiguration.put("ExternalId", "test-pool");
+
+        JsonNode createdPool = ((JsonNode) handler.handle("CreateUserPool", request, "us-east-1").getEntity())
+                .get("UserPool");
+        assertEquals("arn:aws:iam::000000000000:role/test-pool-sms",
+                createdPool.path("SmsConfiguration").path("SnsCallerArn").asString());
+        assertEquals("test-pool", createdPool.path("SmsConfiguration").path("ExternalId").asString());
+
+        ObjectNode poolRequest = mapper.createObjectNode();
+        poolRequest.put("UserPoolId", createdPool.get("Id").asString());
+        JsonNode describedPool = ((JsonNode) handler.handle("DescribeUserPool", poolRequest, "us-east-1").getEntity())
+                .get("UserPool");
+        assertEquals("arn:aws:iam::000000000000:role/test-pool-sms",
+                describedPool.path("SmsConfiguration").path("SnsCallerArn").asString());
+        assertEquals("test-pool", describedPool.path("SmsConfiguration").path("ExternalId").asString());
+    }
+
+    @Test
+    void getUserPoolMfaConfigOmitsAnEmptySmsConfigurationInsideSmsMfaConfiguration() {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("PoolName", "sms-mfa-pool");
+        String poolId = ((JsonNode) handler.handle("CreateUserPool", request, "us-east-1").getEntity())
+                .get("UserPool").get("Id").asString();
+
+        ObjectNode setRequest = mapper.createObjectNode();
+        setRequest.put("UserPoolId", poolId);
+        setRequest.put("MfaConfiguration", "ON");
+        ObjectNode smsMfa = setRequest.putObject("SmsMfaConfiguration");
+        smsMfa.put("SmsAuthenticationMessage", "Your code is {####}");
+        smsMfa.putObject("SmsConfiguration");
+
+        JsonNode setResult = (JsonNode) handler.handle("SetUserPoolMfaConfig", setRequest, "us-east-1").getEntity();
+        assertEquals("Your code is {####}",
+                setResult.path("SmsMfaConfiguration").path("SmsAuthenticationMessage").asString());
+        assertFalse(setResult.path("SmsMfaConfiguration").has("SmsConfiguration"));
+
+        ObjectNode getRequest = mapper.createObjectNode();
+        getRequest.put("UserPoolId", poolId);
+        JsonNode got = (JsonNode) handler.handle("GetUserPoolMfaConfig", getRequest, "us-east-1").getEntity();
+        assertEquals("Your code is {####}",
+                got.path("SmsMfaConfiguration").path("SmsAuthenticationMessage").asString());
+        assertFalse(got.path("SmsMfaConfiguration").has("SmsConfiguration"));
+    }
+
+    @Test
     void createUserPoolResponseDoesNotLeakReservedTag() {
         ObjectNode request = mapper.createObjectNode();
         request.put("PoolName", "pinned-pool");
