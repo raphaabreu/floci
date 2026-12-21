@@ -80,9 +80,8 @@ public class VerifiedPermissionsTokenService {
         }
         List<IdentitySource> sources = service.identitySourcesForStore(store, region);
         // A Cognito identity source names a pool. When that pool is one of Floci's own, its
-        // tokens carry Floci's issuer (CognitoService#getIssuer), not the AWS host stored in the
-        // source's configuration, and are verified against the pool's signing key here: the OIDC
-        // verifier only fetches public HTTPS JWKS, which an emulated pool never has.
+        // tokens are verified against the pool's signing key here: the OIDC verifier only
+        // fetches public HTTPS JWKS, which an emulated pool never has.
         IdentitySource local = sources.stream()
                 .filter(candidate -> issuer.equals(emulatedCognitoIssuer(candidate.configuration())))
                 .findFirst().orElse(null);
