@@ -24,7 +24,9 @@ With TLS enabled, an issuer Floci serves itself, such as a Floci Cognito user po
 certificate of Floci's local CA. The discovery document and JWKS are fetched trusting the same CA
 bundle Floci gives the containers it launches (see [TLS](../configuration/tls.md)), so a JWT
 authorizer on a Floci user pool verifies its tokens, as one on a Cognito user pool does on AWS. Its
-address is still a private one, so it also needs `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`.
+address is still a private one, so it also needs `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`. Under
+`FLOCI_SERVICES_COGNITO_ENDPOINT_STRATEGY=aws` a Floci user pool's issuer is an AWS host, so Floci reads
+the pool's key directly and fetches nothing (see [Cognito](cognito.md#jwt-validation)).
 
 ## JWT signing keys
 
@@ -52,7 +54,7 @@ such sign, so it is checked against the cached set.
 
 Floci does not compare the discovery document's `issuer` with the configured issuer URL. Every
 consumer except AppSync's OIDC-only mode already requires the token's `iss` to equal that URL. A Floci
-Cognito user pool's discovery document names the issuer from Floci's base URL, so the comparison
+Cognito user pool's discovery document names the issuer from Floci's base URL by default, so the comparison
 would refuse that pool's tokens wherever it is reached under another host name.
 
 ## Integration target addresses

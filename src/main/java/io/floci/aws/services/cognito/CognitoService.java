@@ -1,8 +1,10 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.CognitoServiceConfig.EndpointStrategy;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
@@ -227,6 +229,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final CustomSenderCodeEncryptor customSenderCodeEncryptor;
     private final TlsCertificateManager certificateManager;
     private final boolean enforceTokenValidityLimits;
+    private final EndpointStrategy endpointStrategy;
     private final Object[] userLocks = newUserLockStripes();
     private final Object[] poolLocks = newUserLockStripes();
     // Reserve names per account through registration callbacks, without blocking their admin requests.
@@ -293,7 +296,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 certificateManager,
                 clock,
                 emulatorConfig.services().cognito().enforceTokenValidityLimits(),
-                new CustomSenderCodeEncryptor(kmsService)
+                new CustomSenderCodeEncryptor(kmsService),
+                emulatorConfig.services().cognito().endpointStrategy()
         );
     }
 
@@ -419,10 +423,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this(poolStore, clientStore, resourceServerStore, domainStore, identityProviderStore, userStore,
                 groupStore, revokedTokenStore, new InMemoryStorage<>(), baseUrl, cloudFrontDomainSuffix,
                 regionResolver, lambdaService, acmService, verificationCodeService, messageDispatcher,
-                certificateManager, clock, enforceTokenValidityLimits, customSenderCodeEncryptor);
+                certificateManager, clock, enforceTokenValidityLimits, customSenderCodeEncryptor,
+                EndpointStrategy.FLOCI);
     }
 
-    /** As above, with the store of the sign-in events that {@code AdminListUserAuthEvents} lists. */
+    /**
+     * As above, with the store of the sign-in events that {@code AdminListUserAuthEvents} lists, and the form of
+     * a pool's issuer.
+     */
     CognitoService(StorageBackend<String, UserPool> poolStore,
             StorageBackend<String, UserPoolClient> clientStore,
             StorageBackend<String, ResourceServer> resourceServerStore,
@@ -440,7 +448,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             TlsCertificateManager certificateManager,
             Clock clock,
             boolean enforceTokenValidityLimits,
-            CustomSenderCodeEncryptor customSenderCodeEncryptor) {
+            CustomSenderCodeEncryptor customSenderCodeEncryptor,
+            EndpointStrategy endpointStrategy) {
         this.poolStore = poolStore;
         this.authEventStore = authEventStore;
         this.clock = clock;
@@ -461,6 +470,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         this.customSenderCodeEncryptor = customSenderCodeEncryptor;
         this.certificateManager = certificateManager;
         this.enforceTokenValidityLimits = enforceTokenValidityLimits;
+        this.endpointStrategy = endpointStrategy;
         this.authFlowHandler = new CognitoAuthFlowHandler(this, lambdaService, regionResolver, clock);
         this.webAuthn = new CognitoWebAuthn(clock);
     }
@@ -5462,8 +5472,38 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return response;
     }
 
+    /**
+     * The {@code iss} of the pool's tokens. The {@code floci} strategy, the default, returns Floci's own
+     * endpoint form, {@code <base-url>/<pool-id>}. The {@code aws} strategy returns the AWS form,
+     * {@code https://cognito-idp.<region>.<dnsSuffix>/<pool-id>}, in the pool's own region.
+     */
     public String getIssuer(String poolId) {
-        return baseUrl + "/" + poolId;
+        if (endpointStrategy != EndpointStrategy.AWS) {
+            return baseUrl + "/" + poolId;
+        }
+        String region = poolStore.get(poolId).map(CognitoService::poolRegion)
+                .orElseGet(regionResolver::getDefaultRegion);
+        return "https://" + AwsEndpoints.host("cognito-idp", region) + "/" + poolId;
+    }
+
+    /** The key a pool publishes in its JWKS document, and the {@code kid} it publishes it under. */
+    public record IssuerKey(String kid, RSAPublicKey key) {}
+
+    /**
+     * The signing key of the pool whose AWS-form issuer this is, for a verifier in this process: that
+     * host is AWS's, so fetching the pool's documents from it would not reach Floci. Empty under the
+     * {@code floci} strategy, whose issuer serves them.
+     */
+    public Optional<IssuerKey> findAwsIssuerKey(String issuer) {
+        if (endpointStrategy != EndpointStrategy.AWS || issuer == null) {
+            return Optional.empty();
+        }
+        return issuingPool(issuer).map(pool -> new IssuerKey(getSigningKeyId(pool), getSigningPublicKey(pool)));
+    }
+
+    private Optional<UserPool> issuingPool(String issuer) {
+        String poolId = issuer.substring(issuer.lastIndexOf('/') + 1);
+        return poolStore.get(poolId).filter(pool -> getIssuer(poolId).equals(issuer));
     }
 
     private String resolveUserPoolId(String region, Map<String, String> tags) {
@@ -7002,11 +7042,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new IllegalArgumentException("unsupported JWT algorithm");
         }
         String issuer = textClaim(claims, "iss");
-        String poolId = issuer != null && issuer.startsWith(baseUrl + "/")
-                ? issuer.substring((baseUrl + "/").length()) : null;
-        UserPool pool = poolId == null ? null : poolStore.get(poolId).orElse(null);
-        if (pool == null || !getIssuer(poolId).equals(issuer)
-                || !getSigningKeyId(pool).equals(textClaim(header, "kid"))) {
+        UserPool pool = issuer == null ? null : issuingPool(issuer).orElse(null);
+        if (pool == null || !getSigningKeyId(pool).equals(textClaim(header, "kid"))) {
             throw new IllegalArgumentException("invalid issuer or key");
         }
         Signature verifier = Signature.getInstance("SHA256withRSA");
@@ -7015,7 +7052,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (!verifier.verify(Base64.getUrlDecoder().decode(parts[2]))) {
             throw new IllegalArgumentException("invalid signature");
         }
-        return new VerifiedJwt(poolId, claims);
+        return new VerifiedJwt(pool.getId(), claims);
     }
 
     private static String textClaim(JsonNode claims, String name) {

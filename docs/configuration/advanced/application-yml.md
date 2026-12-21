@@ -291,6 +291,7 @@ floci:
     cognito:
       enabled: true
       enforce-token-validity-limits: true  # Reject app clients whose token validity is outside AWS's limits; false allows shorter tokens
+      endpoint-strategy: floci             # User pool issuer shape: floci is <base-url>/<pool-id>, aws is https://cognito-idp.<region>.<dns-suffix>/<pool-id>
 
     stepfunctions:
       enabled: true

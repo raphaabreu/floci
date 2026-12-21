@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.config.EmulatorConfig.CognitoServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.RegionResolver;
@@ -51,7 +52,7 @@ class CognitoAuthEventsServiceTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), authEvents, "http://localhost:4566", null,
                 new RegionResolver("us-east-1", "000000000000"), null, acmService, null, null, null, frozen, true,
-                null);
+                null, EndpointStrategy.FLOCI);
     }
 
     @Test

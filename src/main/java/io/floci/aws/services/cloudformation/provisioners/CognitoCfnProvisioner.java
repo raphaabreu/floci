@@ -31,7 +31,7 @@ import java.util.function.Supplier;
  * <p>{@code AWS::Cognito::UserPool}: the physical id is the pool id, the whole resolved property
  * set is handed to the service as the API request, and the pool name falls back to a generated one.
  * {@code Fn::GetAtt ProviderName} has AWS's shape, {@code cognito-idp.<region>.amazonaws.com/<id>},
- * while {@code ProviderURL} is the issuer of the tokens Floci mints, {@code <base-url>/<id>}.
+ * while {@code ProviderURL} is the issuer of the tokens Floci mints, {@code <base-url>/<id>} by default.
  * {@code AWS::Cognito::UserPoolClient}: the physical id is the client id and {@code ClientSecret}
  * is only an attribute when the client has one, as on AWS. A pool is updated in place. A client is
  * updated in place unless {@code UserPoolId} or {@code GenerateSecret}, its create-only properties,

@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.services.cognito.CognitoService;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -42,14 +43,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * Verifies the RS256 signature of a token presented to an HTTP API v2 JWT authorizer, the same
  * way real API Gateway does: fetch {@code {issuer}/.well-known/openid-configuration} to discover
  * {@code jwks_uri}, fetch the JWK Set from there, select the key matching the token's {@code kid},
- * and verify. Nothing here is Floci-specific — this is a generic OIDC-relying-party check against
- * whatever issuer a JWT authorizer is configured with (Cognito, Auth0, Okta, ...), not a lookup
- * against Floci's own emulated Cognito keys.
+ * and verify. This is a generic OIDC-relying-party check against whatever issuer a JWT authorizer is
+ * configured with (Cognito, Auth0, Okta, ...).
+ *
+ * <p>The one exception is a Floci user pool under {@code floci.services.cognito.endpoint-strategy=aws}:
+ * its issuer is an AWS host, so its key is read from {@link CognitoService} rather than fetched.
  *
  * <p>With TLS on, an issuer Floci serves itself (a Cognito pool's URL) presents a certificate of
  * Floci's CA, which the JVM's default trust store does not hold. The issuer is fetched trusting the
@@ -75,12 +79,14 @@ public class JwtSignatureVerifier implements AutoCloseable {
     private final ObjectMapper objectMapper;
     private final CloseableHttpClient httpClient;
     private final boolean allowPrivateNetworkTargets;
+    private final Function<String, Optional<CognitoService.IssuerKey>> userPoolKeys;
     private final Map<String, CachedJwks> jwksCache = new ConcurrentHashMap<>();
 
     @Inject
-    public JwtSignatureVerifier(ObjectMapper objectMapper, EmulatorConfig config) {
+    public JwtSignatureVerifier(ObjectMapper objectMapper, EmulatorConfig config, CognitoService cognitoService) {
         this(objectMapper, SystemDefaultDnsResolver.INSTANCE,
-                config.security().allowPrivateJwtTargets(), ContainerCaBundle.sslContext(config).orElse(null));
+                config.security().allowPrivateJwtTargets(), ContainerCaBundle.sslContext(config).orElse(null),
+                cognitoService::findAwsIssuerKey);
     }
 
     /**
@@ -104,8 +110,20 @@ public class JwtSignatureVerifier implements AutoCloseable {
             boolean allowPrivateNetworkTargets,
             SSLContext sslContext
     ) {
+        this(objectMapper, dnsResolver, allowPrivateNetworkTargets, sslContext, issuer -> Optional.empty());
+    }
+
+    /** As above, reading the key of an issuer {@code userPoolKeys} knows from it instead of over HTTP. */
+    JwtSignatureVerifier(
+            ObjectMapper objectMapper,
+            DnsResolver dnsResolver,
+            boolean allowPrivateNetworkTargets,
+            SSLContext sslContext,
+            Function<String, Optional<CognitoService.IssuerKey>> userPoolKeys
+    ) {
         this.objectMapper = objectMapper;
         this.allowPrivateNetworkTargets = allowPrivateNetworkTargets;
+        this.userPoolKeys = userPoolKeys;
 
         ConnectionConfig connectionConfig = ConnectionConfig.custom()
                 .setConnectTimeout(Timeout.of(HTTP_TIMEOUT))
@@ -275,6 +293,10 @@ public class JwtSignatureVerifier implements AutoCloseable {
      * {@code RS256}, section 4.4), has none.
      */
     List<PublishedKey> fetchJwks(String issuer) throws JwtVerificationException {
+        Optional<CognitoService.IssuerKey> userPoolKey = userPoolKeys.apply(issuer);
+        if (userPoolKey.isPresent()) {
+            return List.of(new PublishedKey(userPoolKey.get().kid(), userPoolKey.get().key()));
+        }
         String jwksUri = fetchJwksUri(issuer);
         JsonNode jwks = httpGetJson(jwksUri, "JWKS document");
 

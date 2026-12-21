@@ -7,6 +7,7 @@ import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
+import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,7 +78,7 @@ class OidcAuthValidatorTest {
         when(config.security()).thenReturn(securityConfig);
         when(securityConfig.allowPrivateJwtTargets()).thenReturn(true);
         when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
-        signatureVerifier = new JwtSignatureVerifier(mapper, config);
+        signatureVerifier = new JwtSignatureVerifier(mapper, config, mock(CognitoService.class));
         validator = new OidcAuthValidator(new JwtClaimsDecoder(mapper), signatureVerifier,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }

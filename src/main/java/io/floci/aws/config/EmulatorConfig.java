@@ -3157,6 +3157,20 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("true")
         boolean enforceTokenValidityLimits();
+
+        /**
+         * The issuer of a user pool's tokens. {@code floci} gives {@code <base-url>/<pool-id>}, which
+         * clients of this instance can reach. {@code aws} gives the AWS form
+         * {@code https://cognito-idp.<region>.<dnsSuffix>/<pool-id>} for tooling that compares or
+         * parses issuers. Env: FLOCI_SERVICES_COGNITO_ENDPOINT_STRATEGY
+         */
+        @WithDefault("floci")
+        EndpointStrategy endpointStrategy();
+
+        enum EndpointStrategy {
+            FLOCI,
+            AWS
+        }
     }
 
     interface StepFunctionsServiceConfig {

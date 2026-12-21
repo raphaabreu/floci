@@ -1105,6 +1105,7 @@ Cognito JSON protocol.
 |--------------------------------------------------------|---------|-------------------------------|
 | `FLOCI_SERVICES_COGNITO_ENABLED`                       | `true`  | Enable or disable the service |
 | `FLOCI_SERVICES_COGNITO_ENFORCE_TOKEN_VALIDITY_LIMITS` | `true`  | Reject app clients whose token validity is outside AWS's limits |
+| `FLOCI_SERVICES_COGNITO_ENDPOINT_STRATEGY`             | `floci` | Shape of a user pool's issuer, see [JWT Validation](#jwt-validation) |
 
 `CreateUserPoolClient` and `UpdateUserPoolClient` enforce AWS's token validity limits: access and
 ID tokens between 5 minutes and 1 day, refresh tokens between 60 minutes and 3,650 days, each in
@@ -1229,3 +1230,13 @@ http://localhost:4566/$POOL_ID
 ```
 
 This keeps the issuer, discovery document, JWKS URL, and token endpoint internally consistent for local JWT validation while supporting LocalStack-style confidential clients and resource-server-backed scopes.
+
+Set `FLOCI_SERVICES_COGNITO_ENDPOINT_STRATEGY=aws` to get the issuer AWS gives instead.
+
+```
+https://cognito-idp.<region>.amazonaws.com/$POOL_ID
+```
+
+The region is the pool's own, and the host carries that region's partition DNS suffix, so a pool in `cn-north-1` issues `https://cognito-idp.cn-north-1.amazonaws.com.cn/...`. The tokens, the discovery document's `issuer` and its `jwks_uri` all take this form; the authorization, token and userinfo endpoints stay under `FLOCI_BASE_URL` or the pool's custom domain. Use it for services that compare a token's `iss` with the AWS form. A client that fetches the discovery document or the JWKS from the issuer needs DNS that points the `cognito-idp.<region>` host at Floci. Floci's own verifiers, such as an HTTP API JWT authorizer on the pool, read the pool's key directly.
+
+The setting applies to every pool, persisted ones included. Tokens issued under the other setting stop verifying, so users sign in again after a change.

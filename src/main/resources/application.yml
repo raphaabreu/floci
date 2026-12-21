@@ -889,6 +889,7 @@ floci:
       enabled: true
       google-issuer: https://accounts.google.com
       enforce-token-validity-limits: true
+      endpoint-strategy: floci   # FLOCI_SERVICES_COGNITO_ENDPOINT_STRATEGY
     stepfunctions:
       enabled: true
       allow-plaintext-http: false

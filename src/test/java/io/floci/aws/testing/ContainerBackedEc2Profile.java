@@ -37,14 +37,16 @@ import java.util.Map;
  *   each rely on one of them.</li>
  *   <li>{@code floci.services.sqs.endpoint-strategy=aws} gives queue URLs the AWS form.
  *   {@code SqsAwsEndpointStrategyIntegrationTest} relies on it.</li>
+ *   <li>{@code floci.services.cognito.endpoint-strategy=aws} gives user pool issuers the AWS form.
+ *   {@code CognitoAwsEndpointStrategyIntegrationTest} relies on it.</li>
  * </ul>
  *
  * <p>Each override is inert for the other classes: EC2 mode only reaches EC2 requests, the GPU
  * settings only a launch of a GPU instance type or a type change to or from one, which no other
  * class makes, the extra
  * origin only a request that sends that {@code Origin}, the Lambda settings only the code a function
- * is created or updated with, and the endpoint strategy only SQS queue URLs, and no other class here
- * makes such a request.
+ * is created or updated with, and the endpoint strategies only SQS queue URLs and user pool issuers,
+ * and no other class here reads either.
  *
  * <p>A class joins if every setting here is either one it relies on or one that never reaches its
  * requests, and if any setting it adds never reaches the requests of a class already here.
@@ -66,7 +68,8 @@ public class ContainerBackedEc2Profile implements QuarkusTestProfile {
                 "floci.services.lambda.accept-external-layer-arns", "true",
                 "floci.services.lambda.hot-reload.allowed-paths", "/home/ci/code",
                 "floci.services.lambda.reactive-s3-sync.async", "true",
-                "floci.services.sqs.endpoint-strategy", "aws"));
+                "floci.services.sqs.endpoint-strategy", "aws",
+                "floci.services.cognito.endpoint-strategy", "aws"));
         String device = System.getProperty(EC2_GPU_CDI_DEVICE_PROPERTY);
         if (device != null && !device.isBlank()) {
             overrides.put("floci.services.ec2.gpu.mode", "cdi");

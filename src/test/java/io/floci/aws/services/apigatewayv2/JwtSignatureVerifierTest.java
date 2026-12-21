@@ -10,6 +10,7 @@ import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.TlsConfigSource;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.testing.LocalHttpsServer;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.hc.client5.http.DnsResolver;
@@ -488,7 +489,8 @@ class JwtSignatureVerifierTest {
         httpsServer.createContext("/.well-known/openid-configuration", discovery(httpsIssuer));
         httpsServer.createContext("/jwks", this::serveJwks);
         httpsServer.start();
-        try (JwtSignatureVerifier trustingVerifier = new JwtSignatureVerifier(objectMapper, config)) {
+        try (JwtSignatureVerifier trustingVerifier = new JwtSignatureVerifier(objectMapper, config,
+                mock(CognitoService.class))) {
             String token = signToken("test-key-1", privateKey);
 
             assertThrows(JwtSignatureVerifier.JwtVerificationException.class,

@@ -447,6 +447,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 |---|---|---|
 | `FLOCI_SERVICES_COGNITO_ENABLED` | `true` | Enable the Cognito User Pools service |
 | `FLOCI_SERVICES_COGNITO_ENFORCE_TOKEN_VALIDITY_LIMITS` | `true` | Reject app clients whose token validity is outside AWS's limits (access and ID tokens 5 minutes to 1 day, refresh tokens 60 minutes to 3,650 days). Set to `false` to allow shorter tokens, for example in expiry tests |
+| `FLOCI_SERVICES_COGNITO_ENDPOINT_STRATEGY` | `floci` | Shape of a user pool's issuer. `floci` gives `<FLOCI_BASE_URL>/<pool-id>` and `aws` gives the AWS form `https://cognito-idp.<region>.<dns-suffix>/<pool-id>` |
 
 ### Step Functions
 

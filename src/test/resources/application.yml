@@ -331,6 +331,7 @@ floci:
       enabled: true
       google-issuer: https://accounts.google.com
       enforce-token-validity-limits: true
+      endpoint-strategy: floci
     stepfunctions:
       enabled: true
       allow-plaintext-http: true
